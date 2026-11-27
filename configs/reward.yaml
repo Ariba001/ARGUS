@@ -1,0 +1,121 @@
+# ARGUS Multi-Objective Reward Configuration
+# All coefficients can be tuned without code changes
+
+# -------------------------------------------------------------------- #
+# Objective 1: Critical Asset Compromise Prevention
+# -------------------------------------------------------------------- #
+# Penalty when a high-criticality host (criticality >= 4) is compromised
+# Units: Reward points per step the asset remains compromised
+critical_asset_compromise:
+  enabled: true
+  weight: -100.0              # Base penalty per compromised critical asset per step
+  criticality_threshold: 4    # Hosts with criticality >= this are "critical"
+  per_step: true              # Apply penalty each step asset is compromised
+  escalation_multiplier: 1.5  # Additional multiplier for ESCALATED state
+  pivotable_multiplier: 2.0   # Additional multiplier for PIVOTABLE state
+
+# -------------------------------------------------------------------- #
+# Objective 2: Root/Admin Access on Critical Hosts
+# -------------------------------------------------------------------- #
+# Penalty when attacker achieves privilege escalation (ESCALATED state)
+# on a critical host
+# Units: Reward points per step host remains in ESCALATED/PIVOTABLE state
+root_admin_access:
+  enabled: true
+  weight: -50.0               # Base penalty per step for ESCALATED on critical host
+  criticality_threshold: 3    # Hosts with criticality >= this
+  escalated_penalty: -50.0    # Per-step penalty for ESCALATED state
+  pivotable_penalty: -75.0    # Per-step penalty for PIVOTABLE state (includes lateral movement capability)
+
+# -------------------------------------------------------------------- #
+# Objective 3: Data Exfiltration / Encryption Prevention
+# -------------------------------------------------------------------- #
+# Major penalty when EXFILTRATE_OR_ENCRYPT action succeeds
+# Units: One-time reward penalty on successful exfiltration/encryption event
+data_exfiltration:
+  enabled: true
+  weight: -200.0              # One-time penalty for successful exfiltration/encryption
+  per_host_criticality_weight: true  # Scale by target host criticality (1-5)
+  honeyfile_detection_bonus: 25.0    # Bonus if honeyfile detects exfiltration attempt
+
+# -------------------------------------------------------------------- #
+# Objective 4: Detection and Containment
+# -------------------------------------------------------------------- #
+# Rewards for detecting attacker activity and containing spread
+# Units: Reward points per detection event / containment action
+detection_containment:
+  enabled: true
+  detection_reward: 15.0      # Reward per successful detection event
+  containment_reward: 30.0    # Reward for successful containment (isolation stopping spread)
+  honeyfile_trigger_reward: 20.0  # Reward when honeyfile triggers alert
+  monitor_detection_reward: 10.0  # Reward when MONITOR detects compromise
+  scan_detection_reward: 10.0     # Reward when DEEP_HOST_SCAN detects compromise
+  kill_process_success_reward: 20.0  # Reward when KILL_MALICIOUS_PROCESS removes compromise
+  false_positive_penalty: -5.0  # Penalty for false positive actions
+
+# -------------------------------------------------------------------- #
+# Objective 5: Network Availability Preservation
+# -------------------------------------------------------------------- #
+# Reward for keeping business-critical hosts online and functional
+# Units: Reward points per step per host weighted by criticality
+network_availability:
+  enabled: true
+  weight: 10.0                # Base reward per ONLINE host per step
+  criticality_weighted: true  # Multiply by host business_criticality (1-5)
+  degraded_penalty: -5.0      # Penalty per step for DEGRADED host
+  isolated_penalty: -2.0      # Small penalty per step for ISOLATED host (necessary evil)
+  # Note: ISOLATED penalty is small because isolation is sometimes necessary
+
+# -------------------------------------------------------------------- #
+# Objective 6: Unnecessary Isolation Avoidance
+# -------------------------------------------------------------------- #
+# Penalty for isolating clean or low-risk hosts
+# Units: Penalty per step per unnecessarily isolated host
+unnecessary_isolation:
+  enabled: true
+  weight: -15.0               # Penalty per step for isolating CLEAN host
+  low_risk_threshold: 2       # Hosts with criticality <= this are "low risk"
+  low_risk_penalty: -10.0     # Penalty per step for isolating low-risk host
+  clean_host_multiplier: 2.0  # Double penalty for isolating CLEAN hosts
+  # Does NOT apply when host is actually compromised (EXPLOITED/ESCALATED/PIVOTABLE)
+
+# -------------------------------------------------------------------- #
+# Objective 7: Restoration Downtime Minimization
+# -------------------------------------------------------------------- #
+# Penalty for extended restoration periods (RESTORE_FROM_BACKUP takes 5 ticks)
+# Units: Penalty per tick of restoration, scaled by host criticality
+restoration_downtime:
+  enabled: true
+  weight: -8.0                # Penalty per tick of active restoration
+  criticality_weighted: true  # Scale by host business_criticality
+  completion_bonus: 30.0      # Bonus when restoration completes successfully
+  failed_restoration_penalty: -50.0  # Penalty if restoration fails/interrupted
+
+# -------------------------------------------------------------------- #
+# Objective 8: Defensive Action Costs
+# -------------------------------------------------------------------- #
+# Small per-action costs to encourage efficient defense
+# Units: Cost per action execution
+action_costs:
+  enabled: true
+  monitor_cost: -0.5          # Cost per MONITOR action
+  deep_scan_cost: -1.0        # Cost per DEEP_HOST_SCAN action
+  deploy_honeyfile_cost: -0.5 # Cost per DEPLOY_HONEYFILE action
+  kill_process_cost: -2.0     # Cost per KILL_MALICIOUS_PROCESS action
+  isolate_host_cost: -3.0     # Cost per ISOLATE_HOST action
+  restore_backup_cost: -5.0   # Cost per RESTORE_FROM_BACKUP action (initiation)
+  noop_cost: -0.1             # Small cost for NOOP (encourage action)
+
+# -------------------------------------------------------------------- #
+# Episode-Level Terminal Rewards
+# -------------------------------------------------------------------- #
+terminal_rewards:
+  db_compromise: -500.0       # Terminal penalty if DB (host 4) compromised
+  survive_bonus: 100.0        # Bonus for surviving max_steps
+  early_containment_bonus: 50.0  # Bonus if Red contained before reaching DB
+
+# -------------------------------------------------------------------- #
+# Global Scaling
+# -------------------------------------------------------------------- #
+global_scale: 1.0             # Multiply all rewards by this factor
+reward_normalization: false   # Whether to normalize rewards to [-1, 1] range
