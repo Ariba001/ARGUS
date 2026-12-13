@@ -202,7 +202,71 @@ def graph_summary(graph: nx.DiGraph) -> str:
     return "\n".join(lines)
 
 
+def build_branching_network(seed: int = 0) -> nx.DiGraph:
+    """Build a branching network topology with 10 hosts (0-9) and min vertex cut >= 2.
+
+    Varies host patch levels and edge latencies deterministically with seed.
+    """
+    rng = np.random.default_rng(seed)
+    graph = nx.DiGraph()
+
+    host_specs = [
+        (0, "internet", "internet", [80], 0.9, 1),
+        (1, "entry-1", "entry", [80, 443], 0.8, 2),
+        (2, "entry-2", "entry", [80, 443], 0.8, 2),
+        (3, "entry-3", "entry", [80, 443], 0.8, 2),
+        (4, "middle-1", "middle", [8080], 0.7, 3),
+        (5, "middle-2", "middle", [8080], 0.7, 3),
+        (6, "gw-1", "gateway", [5432], 0.9, 4),
+        (7, "gw-2", "gateway", [5432], 0.9, 4),
+        (8, "gw-3", "gateway", [5432], 0.9, 4),
+        (9, "db-crown", "crown", [5432], 0.95, 5),
+    ]
+
+    for hid, hname, subnet, ports, base_patch, crit in host_specs:
+        jitter = rng.uniform(-0.15, 0.15)
+        patch_level = float(np.clip(base_patch + jitter, 0.0, 1.0))
+        host = Host(
+            host_id=hid,
+            hostname=hname,
+            subnet=subnet,
+            os_type=OSType.LINUX,
+            open_ports=ports,
+            patch_level=round(patch_level, 4),
+            business_criticality=crit,
+        )
+        graph.add_node(hid, host=host)
+
+    edge_list = []
+    for entry in [1, 2, 3]:
+        edge_list.append((0, entry))
+        for mid in [4, 5]:
+            edge_list.append((entry, mid))
+
+    for mid in [4, 5]:
+        for gw in [6, 7, 8]:
+            edge_list.append((mid, gw))
+
+    for gw in [6, 7, 8]:
+        edge_list.append((gw, 9))
+
+    for u, v in edge_list:
+        latency = int(rng.integers(2, 11))
+        attr = EdgeAttr(
+            latency_ms=latency,
+            bandwidth="1gbps",
+            firewall_rules=["allow:all"],
+            is_monitored=False,
+            is_firewall=False,
+        )
+        graph.add_edge(u, v, attr=attr)
+        graph.add_edge(v, u, attr=attr)
+
+    return graph
+
+
 # -------------------------------------------------------------------- #
+
 # Internal helpers                                                       #
 # -------------------------------------------------------------------- #
 
