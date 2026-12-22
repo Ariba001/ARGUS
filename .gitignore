@@ -1,0 +1,65 @@
+# Python
+__pycache__/
+*.py[cod]
+*.so
+.venv/
+venv/
+.env
+*.egg-info/
+dist/
+build/
+
+# Generated artifacts - DO NOT COMMIT
+logs/
+evaluations/
+*.pt
+*.jsonl
+eval_*.json
+
+# Test artifacts
+packages/e2e-tests/playwright-report/
+packages/e2e-tests/test-results/
+packages/mock-server/fixtures/
+
+# Local config/symlinks
+.agents/
+.claude/
+docs/
+
+# Node.js
+node_modules/
+packages/soc-dashboard/node_modules/
+packages/soc-dashboard/dist/
+packages/soc-dashboard/.vite/
+
+# Utility scripts (development only)
+test_*.py
+*_test.py
+run_*.cmd
+run_*.sh
+print_*.py
+eval_*.py
+*_verification.py
+game_visualizer.py
+record_episode.py
+replay_visualizer.html
+resume_training.py
+scripted_policies_check.py
+
+# Old docs
+ANALYSIS*.md
+EVALUATION_SUMMARY.md
+PHASE_2_ARCHITECTURE.md
+api-contract.md
+
+# OS/IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Shell scripts
+*.sh
+msg_filter.sh
