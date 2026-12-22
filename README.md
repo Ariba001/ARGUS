@@ -1,13 +1,13 @@
-﻿# **ARGUS**
- 
+# **ARGUS**
+
 ### **Reinforcement Learning for Autonomous Network Defence**
- 
+
 A Gymnasium environment where a **Blue Team** defender learns to protect a network from a scripted **Red Team** attacker, trained with **PPO** (PyTorch).
- 
+
 ---
- 
+
 ## **Table of Contents**
- 
+
 1. [Overview](#overview)
 2. [Project Status](#project-status)
 3. [Project Structure](#project-structure)
@@ -22,19 +22,19 @@ A Gymnasium environment where a **Blue Team** defender learns to protect a netwo
 12. [Results](#results)
 13. [Roadmap](#roadmap)
 14. [License](#license)
- 
+
 ---
- 
+
 ## **Overview**
- 
+
 ARGUS simulates a cyber-attack on a small enterprise network. Each turn:
- 
+
 1. The **defender** (Blue) chooses one action.
 2. The **attacker** (Red) tries to move along its route toward the **crown jewel** (the database).
 3. The environment returns an **observation**, a **reward**, and whether the game is over.
- 
+
 The defender wins by surviving until the time limit. It loses if the crown jewel is compromised.
- 
+
 | Component | Technology |
 |-----------|------------|
 | Environment | Gymnasium |
@@ -43,13 +43,13 @@ The defender wins by surviving until the time limit. It loses if the crown jewel
 | Topologies | 5-host original, enterprise, random |
 | Graphs | NetworkX |
 | Attackers | Scripted (original, B-Line, Meander) |
- 
+
 ---
- 
+
 ## **Project Status**
- 
+
 > **This is a research and learning project in active development.**
- 
+
 | Area | Status |
 |------|--------|
 | Environment rules | Fixed and covered by tests (restore, attack path, reset, rewards) |
@@ -58,13 +58,13 @@ The defender wins by surviving until the time limit. It loses if the crown jewel
 | MLP agent | Needs retraining on the fixed environment |
 | GNN and GRU agents | Experimental |
 | Browser game | In progress |
- 
+
 > **Note:** results produced before the environment fixes are **not valid** and should be discarded.
- 
+
 ---
- 
+
 ## **Project Structure**
- 
+
 ```text
 ARGUS/
 ├── agents/
@@ -94,106 +94,106 @@ ARGUS/
 ├── requirements.txt
 └── README.md
 ```
- 
+
 ---
- 
+
 ## **Installation**
- 
+
 ```bash
 git clone https://github.com/Ariba001/ARGUS.git
 cd ARGUS
- 
+
 python -m venv .venv
 # Windows:   .venv\Scripts\activate
 # Linux/Mac: source .venv/bin/activate
- 
+
 pip install -r requirements.txt
 ```
- 
+
 **Requirements:** Python 3.10+, PyTorch, PyTorch Geometric, Gymnasium, NetworkX, PyYAML.
- 
+
 ---
- 
+
 ## **Quick Start**
- 
+
 ### **Train an agent**
- 
+
 ```bash
 python agents/train_ppo.py --total-steps 200000 --topology original
 ```
- 
+
 ### **Evaluate a checkpoint**
- 
+
 ```bash
 python agents/evaluate.py --checkpoint logs/ppo/checkpoints/ppo_final.pt --episodes 50 --topology original
 ```
- 
+
 ### **Run the tests**
- 
+
 ```bash
 python -m pytest tests/ -v
 ```
- 
+
 > Command-line options can change as the code evolves. Run any script with `--help` to see the current options.
- 
+
 ---
- 
+
 ## **How the Game Works**
- 
+
 ### **The network (original 5-host topology)**
- 
+
 ```text
 Internet (0) ── Firewall (1) ──┬── Workstation (2)
                                └── Server (3) ── Database (4)
 ```
- 
+
 The **database** is the crown jewel.
- 
+
 ### **Compromise states**
- 
+
 ```text
 CLEAN  →  EXPLOITED  →  ESCALATED  →  PIVOTABLE
 ```
- 
+
 An unprotected foothold becomes more dangerous the longer it stays.
- 
+
 ### **Availability states**
- 
+
 | State | Meaning |
 |-------|---------|
 | `ONLINE` | Working normally |
 | `ISOLATED` | Cut off by the defender; the attacker cannot pass through |
 | `DEGRADED` | Being restored from backup |
- 
+
 ### **Containment**
- 
+
 If the defender **isolates** the next host on the attacker's route, the attacker is blocked. Where the network has another route, the attacker re-routes through it.
- 
+
 ---
- 
+
 ## **Environment Details**
- 
+
 ### **Observation**
- 
+
 A flat integer vector with **4 values per host**:
- 
+
 ```text
 [compromise_state, availability, alert_level, honeyfile] x num_hosts
 ```
- 
+
 | Value | Range |
 |-------|-------|
 | Compromise state | 0 CLEAN, 1 EXPLOITED, 2 ESCALATED, 3 PIVOTABLE |
 | Availability | 0 ONLINE, 1 ISOLATED, 2 DEGRADED |
 | Alert level | 0 to 3 |
 | Honeyfile deployed | 0 or 1 |
- 
+
 The defender has **partial observability**: it sees alerts and scan results, not the attacker's true position.
- 
+
 ### **Actions**
- 
+
 `Discrete(1 + 6 x num_hosts)`, which is **31 actions** for the 5-host network.
- 
+
 | Action IDs (5 hosts) | Action | Purpose |
 |----------------------|--------|---------|
 | 0 | `NOOP` | Do nothing |
@@ -203,22 +203,22 @@ The defender has **partial observability**: it sees alerts and scan results, not
 | 16 – 20 | `KILL_MALICIOUS_PROCESS` | Remove a foothold (can fail) |
 | 21 – 25 | `ISOLATE_HOST` | Cut a host off from the network |
 | 26 – 30 | `RESTORE_FROM_BACKUP` | Multi-step full recovery |
- 
+
 **Action ID formula:** `1 + action_type_index * num_hosts + host_index`
- 
+
 ### **Episode end**
- 
+
 | Condition | Result |
 |-----------|--------|
 | Crown jewel compromised | `terminated`: defender loses |
 | Time limit reached | `truncated`: defender survives |
- 
+
 ---
- 
+
 ## **Reward Design**
- 
+
 All reward coefficients live in `configs/reward.yaml` and can be tuned without changing code.
- 
+
 | Objective | Purpose |
 |-----------|---------|
 | Critical asset compromise | Penalise compromised high-value hosts |
@@ -230,13 +230,13 @@ All reward coefficients live in `configs/reward.yaml` and can be tuned without c
 | Restoration downtime | Penalise long recoveries |
 | Action costs | Small cost per action |
 | Terminal | Large penalty for losing, bonus for surviving |
- 
+
 > **Design lesson:** the agent maximises what the reward says, not what you meant. Always test reward functions with simple hand-written strategies (do nothing, lose fast, spam one action, sensible defence) before training.
- 
+
 ---
- 
+
 ## **Agents and Baselines**
- 
+
 | Agent | Description |
 |-------|-------------|
 | **PPO (MLP)** | Feed-forward policy and value networks |
@@ -244,21 +244,21 @@ All reward coefficients live in `configs/reward.yaml` and can be tuned without c
 | **Random** | Picks a legal action at random |
 | **Do-Nothing** | Always `NOOP` |
 | **Rule-Based SOAR** | Hand-written defender rules |
- 
+
 **Action masking** prevents the agent from choosing illegal actions.
- 
+
 > Always compare a trained agent against **Do-Nothing** and a simple **"isolate the key host"** rule. If it cannot clearly beat both, it has not learned a useful defence.
- 
+
 ---
- 
+
 ## **Testing**
- 
+
 ```bash
 python -m pytest tests/test_fixes.py -v -s
 ```
- 
+
 The tests cover:
- 
+
 | Test | What it checks |
 |------|----------------|
 | Restore recovery | A restored host becomes CLEAN and ONLINE |
@@ -267,21 +267,21 @@ The tests cover:
 | Strategy returns | Do-nothing loses; isolating the key host scores higher |
 | Reward table | A sensible defence beats degenerate strategies |
 | Alternative routing | Isolating one host does not always stop the attacker |
- 
+
 ---
- 
+
 ## **Browser Game**
- 
+
 A playable browser version lives in `web/`. It is plain HTML, CSS and JavaScript, so it can be hosted free on **GitHub Pages**.
- 
+
 > **Status:** in progress. Rules in `web/` should be checked against the Python environment with recorded test traces.
- 
+
 ---
- 
+
 ## **Results**
- 
+
 > **Retrain on the fixed environment before filling this in.**
- 
+
 | Agent | Mean reward | Crown jewel survival | Episodes |
 |-------|-------------|----------------------|----------|
 | PPO (MLP) | TBD | TBD | TBD |
@@ -290,13 +290,13 @@ A playable browser version lives in `web/`. It is plain HTML, CSS and JavaScript
 | Isolate key host | TBD | TBD | TBD |
 | Random | TBD | TBD | TBD |
 | Do-Nothing | TBD | TBD | TBD |
- 
+
 Report the **seed**, **number of training steps** and **evaluation episodes** with every result.
- 
+
 ---
- 
+
 ## **Roadmap**
- 
+
 - [ ] Retrain MLP agent on the fixed environment
 - [ ] Compare against do-nothing and rule-based baselines over several seeds
 - [ ] Per-host action scoring in the GNN
@@ -305,11 +305,13 @@ Report the **seed**, **number of training steps** and **evaluation episodes** wi
 - [ ] Curriculum learning across topologies
 - [ ] Multi-agent training (learning Red and Blue together)
 - [ ] MITRE ATT&CK mapping for actions
- 
+
 ---
- 
+
 ## **License**
- 
+
 MIT License. See `LICENSE` for details.
-  
- 
+
+---
+
+**Author:** Ariba | Built for learning and experimentation in autonomous cyber defence.
