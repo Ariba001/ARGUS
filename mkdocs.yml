@@ -1,0 +1,155 @@
+site_name: ARGUS
+site_description: Reinforcement Learning for Autonomous Network Defence
+site_author: Ariba
+site_url: https://ariba001.github.io/ARGUS/
+repo_url: https://github.com/Ariba001/ARGUS
+repo_name: Ariba001/ARGUS
+edit_uri: edit/main/docs/
+
+theme:
+  name: material
+  palette:
+    - scheme: default
+      primary: indigo
+      accent: cyan
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - scheme: slate
+      primary: indigo
+      accent: cyan
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.expand
+    - navigation.top
+    - search.highlight
+    - search.share
+    - content.code.copy
+    - content.code.annotate
+    - content.tabs.link
+
+nav:
+  - Home: index.md
+  - Getting Started:
+      - Installation: getting-started/installation.md
+      - Quick Start: getting-started/quickstart.md
+      - Configuration: getting-started/configuration.md
+  - Concepts:
+      - Environment: concepts/environment.md
+      - Observations & Actions: concepts/observations-actions.md
+      - Reward Design: concepts/reward-design.md
+      - Attackers: concepts/attackers.md
+      - Topologies: concepts/topologies.md
+  - Algorithms:
+      - PPO Agent: algorithms/ppo.md
+      - GNN Encoder: algorithms/gnn.md
+      - Baselines: algorithms/baselines.md
+  - Training:
+      - Training Loop: training/training.md
+      - Curriculum Learning: training/curriculum.md
+      - Hyperparameter Tuning: training/hyperparameters.md
+  - Evaluation:
+      - Evaluation Guide: evaluation/evaluation.md
+      - Comprehensive Evaluation: evaluation/comprehensive.md
+      - Ablation Studies: evaluation/ablation.md
+  - API Reference:
+      - Agents: api/agents.md
+      - Environment: api/environment.md
+      - Reward: api/reward.md
+      - Scripts: api/scripts.md
+  - Contributing:
+      - Development Setup: contributing/development.md
+      - Code Style: contributing/style.md
+      - Testing: contributing/testing.md
+      - Pull Requests: contributing/prs.md
+  - License: license.md
+
+plugins:
+  - search
+  - mkdocstrings:
+      default_handler: python
+      handlers:
+        python:
+          paths: [agents, env, scripts]
+          options:
+            show_source: true
+            show_root_heading: true
+            show_root_toc_entry: false
+            show_submodules: true
+            separate_signature: true
+            docstring_style: google
+            docstring_section_style: list
+            merge_init_into_class: true
+            filters:
+              - "!^_"
+              - "!^__.*__$"
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - codehilite:
+      guess_lang: false
+      linenums: true
+  - def_list
+  - footnotes
+  - md_in_html
+  - pymdownx.arithmatex:
+      generic: true
+  - pymdownx.betterem:
+      smart_enable: all
+  - pymdownx.caret
+  - pymdownx.details
+  - pymdownx.emoji:
+      emoji_index: !!python/name:material.extensions.emoji.twemoji
+      emoji_generator: !!python/name:material.extensions.emoji.to_svg
+  - pymdownx.highlight:
+      anchor_linenums: true
+      line_spans: __span
+      pygments_lang_class: true
+  - pymdownx.inlinehilite
+  - pymdownx.keys
+  - pymdownx.magiclink
+  - pymdownx.mark
+  - pymdownx.smartsymbols
+  - pymdownx.snippets:
+      auto_append:
+        - includes/abbreviations.md
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.tabbed:
+      alternate_style: true
+  - pymdownx.tasklist:
+      custom_checkbox: true
+  - pymdownx.tilde
+  - tables
+  - toc:
+      permalink: true
+
+extra:
+  social:
+    - icon: fontawesome/brands/github
+      link: https://github.com/Ariba001/ARGUS
+    - icon: fontawesome/brands/python
+      link: https://pypi.org/project/argus-rl/
+  analytics:
+    provider: google
+    property: G-XXXXXXXXXX
+  consent:
+    title: Cookie consent
+    description: >-
+      We use cookies to recognize your repeated visits and preferences, as well
+      as to measure the effectiveness of our documentation and whether users
+      find what they're searching for. With your consent, you're helping us to
+      make our documentation better.
+    actions:
+      - accept
+      - reject
+
+copyright: Copyright &copy; 2024 Ariba

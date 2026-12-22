@@ -1,0 +1,200 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "argus-rl"
+version = "0.1.0"
+description = "Reinforcement Learning for Autonomous Network Defence"
+readme = "README.md"
+license = {text = "MIT"}
+authors = [
+    {name = "Ariba", email = "ariba@example.com"}
+]
+maintainers = [
+    {name = "Ariba", email = "ariba@example.com"}
+]
+keywords = ["reinforcement-learning", "cybersecurity", "network-defence", "ppo", "gymnasium"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Security",
+]
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.24.0",
+    "torch>=2.1.0",
+    "torch-geometric>=2.4.0",
+    "gymnasium>=0.29.0",
+    "networkx>=3.1.0",
+    "pyyaml>=6.0.1",
+    "optuna>=3.4.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "black==23.12.1",
+    "ruff==0.1.14",
+    "mypy==1.8.0",
+    "pre-commit==3.6.0",
+    "pytest==7.4.4",
+    "pytest-cov==4.1.0",
+    "pytest-xdist==3.5.0",
+    "pytest-mock==3.12.0",
+    "mkdocs==1.5.3",
+    "mkdocs-material==9.4.14",
+    "mkdocstrings[python]==0.24.0",
+]
+docs = [
+    "mkdocs==1.5.3",
+    "mkdocs-material==9.4.14",
+    "mkdocstrings[python]==0.24.0",
+]
+test = [
+    "pytest==7.4.4",
+    "pytest-cov==4.1.0",
+    "pytest-xdist==3.5.0",
+    "pytest-mock==3.12.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/Ariba001/ARGUS"
+Repository = "https://github.com/Ariba001/ARGUS"
+Issues = "https://github.com/Ariba001/ARGUS/issues"
+Documentation = "https://ariba001.github.io/ARGUS/"
+
+[project.scripts]
+argus-train = "agents.train_ppo:main"
+argus-eval = "agents.evaluate:main"
+argus-quick = "scripts.quick_train_and_eval:main"
+argus-ablation = "scripts.run_ablation_study:main"
+argus-sweep = "scripts.run_hyperparameter_sweep:main"
+argus-all = "scripts.run_all_experiments:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["agents*", "env*", "scripts*", "tests*", "configs*"]
+
+[tool.setuptools.package-data]
+"*" = ["*.yaml", "*.yml", "*.json"]
+
+[tool.black]
+line-length = 100
+target-version = ['py310', 'py311', 'py312']
+include = '\.pyi?$'
+extend-exclude = '''
+/(
+  # directories
+  \.eggs
+  | \.git
+  | \.hg
+  | \.mypy_cache
+  | \.tox
+  | \.venv
+  | build
+  | dist
+  | node_modules
+  | logs
+  | evaluations
+)/
+'''
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+select = [
+    "E",   # pycodestyle errors
+    "W",   # pycodestyle warnings
+    "F",   # pyflakes
+    "I",   # isort
+    "UP",  # pyupgrade
+    "B",   # flake8-bugbear
+    "C4",  # flake8-comprehensions
+    "SIM", # flake8-simplify
+    "T20", # flake8-print
+    "PT",  # flake8-pytest-style
+]
+ignore = [
+    "E501",  # line too long (handled by black)
+    "B008",  # do not perform function calls in argument defaults
+    "SIM103", # returning True/False in if-else
+]
+extend-exclude = [
+    ".venv",
+    "logs",
+    "evaluations",
+    "node_modules",
+    ".git",
+]
+
+[tool.ruff.per-file-ignores]
+"tests/*" = ["S101", "PT011"]  # assert in tests, pytest-style
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+
+[tool.mypy]
+python_version = "3.10"
+warn_return_any = true
+warn_unused_configs = true
+disallow_untyped_defs = false
+disallow_incomplete_defs = false
+check_untyped_defs = true
+no_implicit_optional = true
+strict_optional = true
+ignore_missing_imports = true
+namespace_packages = true
+show_error_codes = true
+
+[[tool.mypy.overrides]]
+module = [
+    "torch*",
+    "torch_geometric*",
+    "gymnasium*",
+    "networkx*",
+    "yaml*",
+    "optuna*",
+]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+python_classes = ["Test*"]
+python_functions = ["test_*"]
+addopts = "-v --strict-markers --tb=short"
+markers = [
+    "slow: marks tests as slow",
+    "integration: marks tests as integration tests",
+    "unit: marks tests as unit tests",
+]
+filterwarnings = [
+    "ignore::DeprecationWarning",
+    "ignore::PendingDeprecationWarning",
+]
+
+[tool.coverage.run]
+source = ["agents", "env", "scripts"]
+omit = ["tests/*", "*/conftest.py"]
+
+[tool.coverage.report]
+exclude_lines = [
+    "pragma: no cover",
+    "def __repr__",
+    "raise AssertionError",
+    "raise NotImplementedError",
+    "if __name__ == .__main__.:",
+    "if TYPE_CHECKING:",
+]
+
+[tool.pre-commit-hooks]
+# See .pre-commit-config.yaml for full configuration
+# This section is for reference only

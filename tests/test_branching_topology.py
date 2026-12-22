@@ -37,18 +37,17 @@ def test_topology_seed_variation():
 
 
 def test_db_isolation_masked_out():
-    """Verify that isolating the DB (host 9) is masked out (illegal action)."""
+    """Verify that isolating the DB (host 4, business_criticality=5) is masked out (illegal action)."""
     env = NetworkDefenceEnv(max_steps=100)
     obs, info = env.reset(seed=0)
     action_mask = env.get_action_mask()
 
-    # ISOLATE action for host 9: action index = 21 + 9 = 30 (or action_type 5, target 9)
-    # Let's check how blue actions index isolate host.
-    # Action encoding: action_type_idx * 5 + target_host + 1 (or similar)
-    # Let's find index for ISOLATE host 9 in action space.
-    # In blue_actions.py: ISOLATE_HOST is action type index 4 (0-indexed: MONITOR=0, SCAN=1, HONEYFILE=2, KILL=3, ISOLATE=4, RESTORE=5)
-    # Action ID = 4 * 5 + 9 + 1 = 30 (for host 9)
-    db_isolate_action = 4 * 5 + 9 + 1  # 30
-    if db_isolate_action < len(action_mask):
-        assert not action_mask[db_isolate_action], "Isolating DB (host 9) must be masked out as illegal"
+    # In NetworkDefenceEnv (5-host topology):
+    # Host 4 is the DB with business_criticality=5 (crown jewel)
+    # ISOLATE_HOST is action type index 4
+    # Action encoding: 1 + action_type_idx * NUM_HOSTS + target_host
+    # Action ID = 1 + 4 * 5 + 4 = 25
+    db_isolate_action = 1 + 4 * 5 + 4  # 25 (isolate host 4)
+    assert db_isolate_action < len(action_mask)
+    assert not action_mask[db_isolate_action], "Isolating DB (host 4, crown jewel) must be masked out as illegal"
     env.close()

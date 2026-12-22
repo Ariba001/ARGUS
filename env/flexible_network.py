@@ -615,6 +615,48 @@ class FlexibleNetworkDefenceEnv(gym.Env):
                 edges.append([src, dst])
         return edges
 
+    def get_action_mask(self) -> np.ndarray:
+        """Get a boolean mask of legal actions for the current state.
+
+        Returns:
+            Boolean array of shape (action_space.n,) where True indicates
+            the action is legal (preconditions satisfied) and False indicates illegal.
+        """
+        num_actions = self.action_space.n
+        mask = np.ones(num_actions, dtype=bool)
+
+        # NOOP (action 0) is always legal
+        mask[0] = True
+
+        # Check each action type for each target host
+        action_types = [
+            BlueActionType.MONITOR,
+            BlueActionType.DEEP_HOST_SCAN,
+            BlueActionType.DEPLOY_HONEYFILE,
+            BlueActionType.KILL_MALICIOUS_PROCESS,
+            BlueActionType.ISOLATE_HOST,
+            BlueActionType.RESTORE_FROM_BACKUP,
+        ]
+
+        for action_type_idx, action_type in enumerate(action_types):
+            for target_host in range(self._num_hosts):
+                action_idx = 1 + action_type_idx * self._num_hosts + target_host
+                if action_idx >= num_actions:
+                    continue
+
+                can_execute, _ = self._blue.can_execute_action(action_type, target_host)
+
+                # Business rule: Crown jewel (business_criticality=5) cannot be isolated
+                # This prevents the defender from accidentally cutting off critical business operations
+                if action_type == BlueActionType.ISOLATE_HOST:
+                    target_host_obj = self._topology.graph.nodes[target_host]["host"]
+                    if target_host_obj.business_criticality == 5:
+                        can_execute = False
+
+                mask[action_idx] = can_execute
+
+        return mask
+
 
 # Import needed for preset topology
 from env.network import ADJACENCY
