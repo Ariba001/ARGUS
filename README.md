@@ -1,12 +1,12 @@
-﻿# **ARGUS**
+﻿**ARGUS**
  
-### **Reinforcement Learning for Autonomous Network Defence**
+**Reinforcement Learning for Autonomous Network Defence**
  
 A Gymnasium environment where a **Blue Team** defender learns to protect a network from a scripted **Red Team** attacker, trained with **PPO** (PyTorch).
  
 ---
  
-## **Table of Contents**
+**Table of Contents**
  
 1. [Overview](#overview)
 2. [Project Status](#project-status)
@@ -25,7 +25,7 @@ A Gymnasium environment where a **Blue Team** defender learns to protect a netwo
  
 ---
  
-## **Overview**
+**Overview**
  
 ARGUS simulates a cyber-attack on a small enterprise network. Each turn:
  
@@ -46,9 +46,9 @@ The defender wins by surviving until the time limit. It loses if the crown jewel
  
 ---
  
-## **Project Status**
+**Project Status**
  
-> **This is a research and learning project in active development.**
+ **This is a research and learning project in active development.**
  
 | Area | Status |
 |------|--------|
@@ -59,13 +59,13 @@ The defender wins by surviving until the time limit. It loses if the crown jewel
 | GNN and GRU agents | Experimental |
 | Browser game | In progress |
  
-> **Note:** results produced before the environment fixes are **not valid** and should be discarded.
+**Note:** results produced before the environment fixes are **not valid** and should be discarded.
  
 ---
  
-## **Project Structure**
+**Project Structure**
  
-```text
+
 ARGUS/
 ├── agents/
 │   ├── ppo_agent.py          # PPO agent, rollout buffer, baselines
@@ -93,11 +93,11 @@ ARGUS/
 ├── web/                      # Browser version of the game
 ├── requirements.txt
 └── README.md
-```
+
  
----
+
  
-## **Installation**
+**Installation**
  
 ```bash
 git clone https://github.com/Ariba001/ARGUS.git
@@ -113,22 +113,22 @@ pip install -r requirements.txt
 **Requirements:** Python 3.10+, PyTorch, PyTorch Geometric, Gymnasium, NetworkX, PyYAML.
  
 ---
+
+**Quick Start**
  
-## **Quick Start**
- 
-### **Train an agent**
+**Train an agent**
  
 ```bash
 python agents/train_ppo.py --total-steps 200000 --topology original
 ```
  
-### **Evaluate a checkpoint**
+**Evaluate a checkpoint**
  
 ```bash
 python agents/evaluate.py --checkpoint logs/ppo/checkpoints/ppo_final.pt --episodes 50 --topology original
 ```
  
-### **Run the tests**
+**Run the tests**
  
 ```bash
 python -m pytest tests/ -v
@@ -138,9 +138,9 @@ python -m pytest tests/ -v
  
 ---
  
-## **How the Game Works**
+**How the Game Works**
  
-### **The network (original 5-host topology)**
+**The network (original 5-host topology)**
  
 ```text
 Internet (0) ── Firewall (1) ──┬── Workstation (2)
@@ -149,7 +149,7 @@ Internet (0) ── Firewall (1) ──┬── Workstation (2)
  
 The **database** is the crown jewel.
  
-### **Compromise states**
+**Compromise states**
  
 ```text
 CLEAN  →  EXPLOITED  →  ESCALATED  →  PIVOTABLE
@@ -157,7 +157,7 @@ CLEAN  →  EXPLOITED  →  ESCALATED  →  PIVOTABLE
  
 An unprotected foothold becomes more dangerous the longer it stays.
  
-### **Availability states**
+**Availability states**
  
 | State | Meaning |
 |-------|---------|
@@ -165,15 +165,15 @@ An unprotected foothold becomes more dangerous the longer it stays.
 | `ISOLATED` | Cut off by the defender; the attacker cannot pass through |
 | `DEGRADED` | Being restored from backup |
  
-### **Containment**
+**Containment**
  
 If the defender **isolates** the next host on the attacker's route, the attacker is blocked. Where the network has another route, the attacker re-routes through it.
  
 ---
  
-## **Environment Details**
+**Environment Details**
  
-### **Observation**
+**Observation**
  
 A flat integer vector with **4 values per host**:
  
@@ -190,7 +190,7 @@ A flat integer vector with **4 values per host**:
  
 The defender has **partial observability**: it sees alerts and scan results, not the attacker's true position.
  
-### **Actions**
+**Actions**
  
 `Discrete(1 + 6 x num_hosts)`, which is **31 actions** for the 5-host network.
  
@@ -206,7 +206,7 @@ The defender has **partial observability**: it sees alerts and scan results, not
  
 **Action ID formula:** `1 + action_type_index * num_hosts + host_index`
  
-### **Episode end**
+**Episode end**
  
 | Condition | Result |
 |-----------|--------|
@@ -215,7 +215,7 @@ The defender has **partial observability**: it sees alerts and scan results, not
  
 ---
  
-## **Reward Design**
+**Reward Design**
  
 All reward coefficients live in `configs/reward.yaml` and can be tuned without changing code.
  
@@ -235,7 +235,7 @@ All reward coefficients live in `configs/reward.yaml` and can be tuned without c
  
 ---
  
-## **Agents and Baselines**
+**Agents and Baselines**
  
 | Agent | Description |
 |-------|-------------|
@@ -251,7 +251,7 @@ All reward coefficients live in `configs/reward.yaml` and can be tuned without c
  
 ---
  
-## **Testing**
+**Testing**
  
 ```bash
 python -m pytest tests/test_fixes.py -v -s
@@ -270,7 +270,7 @@ The tests cover:
  
 ---
  
-## **Browser Game**
+**Browser Game**
  
 A playable browser version lives in `web/`. It is plain HTML, CSS and JavaScript, so it can be hosted free on **GitHub Pages**.
  
@@ -278,7 +278,7 @@ A playable browser version lives in `web/`. It is plain HTML, CSS and JavaScript
  
 ---
  
-## **Results**
+**Results**
  
 > **Retrain on the fixed environment before filling this in.**
  
@@ -295,7 +295,7 @@ Report the **seed**, **number of training steps** and **evaluation episodes** wi
  
 ---
  
-## **Roadmap**
+**Roadmap**
  
 - [ ] Retrain MLP agent on the fixed environment
 - [ ] Compare against do-nothing and rule-based baselines over several seeds
@@ -308,8 +308,9 @@ Report the **seed**, **number of training steps** and **evaluation episodes** wi
  
 ---
  
-## **License**
+**License**
  
 MIT License. See `LICENSE` for details.
-  
+ 
+ 
  
