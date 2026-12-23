@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import time
+from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,7 @@ from agents.imitation import imitate
 from agents.ppo_agent import (
     PPOAgent,
     PPOConfig,
+    TeacherForEveryMap,
     evaluate_agent,
     make_baselines,
     make_env,
@@ -28,6 +30,7 @@ from agents.ppo_agent import (
     RandomDefender,
     DoNothingDefender,
 )
+from env.graph_observation import ManyNetworks
 from env.network import NetworkDefenceEnv
 
 
@@ -104,6 +107,7 @@ def train(config: PPOConfig, args: argparse.Namespace) -> PPOAgent:
     save_config(log_dir, config, args)
 
     env = make_env(config, topology=args.topology, topology_seed=args.random_seed)
+    many_maps = isinstance(env, ManyNetworks)
     obs_dim = env.observation_space.shape[0]
     action_dim = int(env.action_space.n)
 
@@ -118,7 +122,7 @@ def train(config: PPOConfig, args: argparse.Namespace) -> PPOAgent:
         agreement = imitate(
             agent,
             env,
-            make_baselines(env)[config.teacher],
+            TeacherForEveryMap(env, config.teacher) if many_maps else make_baselines(env)[config.teacher],
             config.demo_episodes,
             seed=DEMO_SEED_OFFSET + TRAIN_SEED_OFFSET * config.seed,
         )
@@ -136,9 +140,10 @@ def train(config: PPOConfig, args: argparse.Namespace) -> PPOAgent:
     # Initial baseline evaluation
     print("Running initial baseline evaluation...")
     # Baselines are fitted to one map, so they are skipped when the map keeps changing
-    one_map = args.topology != "many"
     baseline_results = (
-        run_baseline_evaluation(env, num_episodes=args.eval_episodes, seed=config.seed) if one_map else {}
+        run_baseline_evaluation(env, num_episodes=args.eval_episodes, seed=config.seed)
+        if not many_maps
+        else {}
     )
     for name, metrics in baseline_results.items():
         print(f"  {name}: reward={metrics['mean_reward']:.2f}±{metrics['std_reward']:.2f}, "
@@ -151,10 +156,10 @@ def train(config: PPOConfig, args: argparse.Namespace) -> PPOAgent:
     episode_reward = 0.0
     episode_step = 0
     episode_count = 0
+    options = None
 
     if config.focus_on_losses:
-        attacks = env.unwrapped.attacks
-        loss_rate = np.full(len(attacks), 0.5)
+        loss_rate: defaultdict[tuple[str, ...], float] = defaultdict(lambda: 0.5)  # Per set of tricks
 
     start_time = time.time()
     last_log_time = start_time
@@ -194,14 +199,14 @@ def train(config: PPOConfig, args: argparse.Namespace) -> PPOAgent:
             }, "ep_")
 
             if config.focus_on_losses:
-                played = attacks.index(env.unwrapped.current_attack)
-                loss_rate[played] += 0.1 * (float(terminated) - loss_rate[played])
-                odds = 0.15 + loss_rate  # Never stop practising the easy ones
-                env.unwrapped.attack_odds = odds / odds.sum()
+                played = env.unwrapped.current_attack.tricks
+                loss_rate[played] += 0.03 * (float(terminated) - loss_rate[played])
+                # Never stop practising the easy ones
+                options = {"trick_odds": defaultdict(lambda: 0.65, {t: 0.15 + r for t, r in loss_rate.items()})}
 
             # Reset with a new seed: an unseeded reset replays the same noise.
             # The offset keeps training seeds apart from evaluation seeds.
-            obs, info = env.reset(seed=TRAIN_SEED_OFFSET * (config.seed + 1) + episode_count)
+            obs, info = env.reset(seed=TRAIN_SEED_OFFSET * (config.seed + 1) + episode_count, options=options)
             episode_reward = 0.0
             episode_step = 0
 
@@ -273,7 +278,7 @@ def train(config: PPOConfig, args: argparse.Namespace) -> PPOAgent:
     print("\nBaseline Comparison:")
     baseline_results = (
         run_baseline_evaluation(env, num_episodes=args.eval_episodes * 2, seed=config.seed)
-        if one_map
+        if not many_maps
         else {}
     )
     for name, metrics in baseline_results.items():
@@ -324,7 +329,7 @@ def parse_args() -> argparse.Namespace:
 
     # Topology arguments
     parser.add_argument("--topology", type=str, default="original",
-                       choices=["original", "5-host", "enterprise", "7-host", "random", "many"],
+                       choices=["original", "5-host", "enterprise", "7-host", "random", "many", "game"],
                        help="Network topology to train on")
     parser.add_argument("--attacker", choices=["scripted", "varying", "designed"], default="scripted",
                        help="Fixed path, or random route and timing")

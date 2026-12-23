@@ -29,9 +29,11 @@ ATTACK_PATH: list[int] = [0, 1, 2, 3, 4]
 ATTACK_ROUTES: list[list[int]] = [[0, 1, 2, 3, 4], [0, 1, 3, 4], [0, 2, 3, 4]]
 
 
-def find_attack_routes(graph: nx.DiGraph, entry: int, target: int) -> list[list[int]]:
+def find_attack_routes(
+    graph: nx.DiGraph, entry: int, target: int, max_moves: int | None = None
+) -> list[list[int]]:
     """Return every route from ``entry`` to ``target`` that repeats no host, shortest first."""
-    routes = sorted(nx.all_simple_paths(graph, entry, target), key=lambda r: (len(r), r))
+    routes = sorted(nx.all_simple_paths(graph, entry, target, cutoff=max_moves), key=lambda r: (len(r), r))
     if not routes:
         raise ValueError(f"No attack route from host {entry} to host {target}")
     return routes

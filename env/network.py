@@ -11,12 +11,12 @@ from __future__ import annotations
 from typing import Any
 
 import gymnasium as gym
-import networkx as nx
 import numpy as np
 from gymnasium import spaces
 
 from env.attacks import DISGUISE, Attack, new_attacks, training_attacks
 from env.blue_actions import CLEANING_ACTIONS, BlueActionResult, BlueActionType, SimulatedBlue
+from env.game_maps import CLASSIC, CRITICALITY, MAX_MOVES, GameMap
 from env.models.host import AvailabilityStatus, CompromiseState, Host, OSType
 from env.red_actions import SimulatedRed
 from env.red_scripted import (
@@ -49,13 +49,7 @@ SUBNETS: dict[int, list[int]] = {
 }
 
 # Adjacency list (undirected — used for Blue visibility / future use)
-ADJACENCY: dict[int, list[int]] = {
-    INTERNET: [FIREWALL, WORKSTATION],  # WORKSTATION: reached by phishing
-    FIREWALL: [INTERNET, WORKSTATION, SERVER],
-    WORKSTATION: [INTERNET, FIREWALL, SERVER],
-    SERVER: [FIREWALL, WORKSTATION, DB],
-    DB: [SERVER],
-}
+ADJACENCY: dict[int, list[int]] = {host: list(others) for host, others in enumerate(CLASSIC.adjacency)}
 
 # Host specifications matching the network topology
 HOST_SPECS: dict[int, dict[str, Any]] = {
@@ -99,6 +93,24 @@ HOST_SPECS: dict[int, dict[str, Any]] = {
         "patch_level": 0.9,
         "business_criticality": 5,
     },
+}
+
+# The same facts for every kind of host found on a map
+KIND_SPECS: dict[str, dict[str, Any]] = {spec["hostname"]: spec for spec in HOST_SPECS.values()} | {
+    kind: {
+        "hostname": kind,
+        "subnet": subnet,
+        "os_type": OSType.LINUX,
+        "open_ports": ports,
+        "patch_level": 0.8,
+        "business_criticality": CRITICALITY[kind],
+    }
+    for kind, subnet, ports in (
+        ("website", "dmz", [80, 443]),
+        ("mail", "dmz", [25, 993]),
+        ("files", "internal", [445]),
+        ("backup", "internal", [22]),
+    )
 }
 
 # Action space constants
@@ -155,22 +167,29 @@ class NetworkDefenceEnv(gym.Env):
         blue_seed: int = 42,
         attacker: str = "scripted",
         observe_progress: bool = False,
+        game_map: GameMap | None = None,
     ) -> None:
         super().__init__()
 
         if attacker not in ("scripted", "varying", "designed", "new"):
             raise ValueError(f"Unknown attacker: {attacker}")
+        if game_map is not None and attacker not in ("designed", "new"):
+            raise ValueError("Other maps need a designed attacker")
         self.attacker = attacker
         self.observe_progress = observe_progress
-        self.crown_jewel_host: int = DB
+        self.game_map = game_map or CLASSIC
+        self.num_hosts = len(self.game_map.kinds)
+        self.entry_point_host = 0
+        self.crown_jewel_host = self.game_map.crown
         self.attack_routes: list[list[int]] = ATTACK_ROUTES
         # Designed attackers use every route the network allows
         self.attacks: list[Attack] = []
         if attacker in ("designed", "new"):
-            self.attack_routes = find_attack_routes(nx.DiGraph(ADJACENCY), INTERNET, DB)
+            self.attack_routes = find_attack_routes(
+                self.game_map.graph(), self.entry_point_host, self.crown_jewel_host, MAX_MOVES
+            )
             choose = training_attacks if attacker == "designed" else new_attacks
             self.attacks = choose(self.attack_routes)
-        self.attack_odds: np.ndarray | None = None  # Chance of each attack; None = equal
 
         self.max_steps: int = max_steps
         self.use_scripted_red = use_scripted_red
@@ -190,14 +209,15 @@ class NetworkDefenceEnv(gym.Env):
         self.observation_space = spaces.Box(
             low=0,
             high=3,
-            shape=(NUM_HOSTS * 5 + 1 if observe_progress else NUM_HOSTS * 4,),
+            shape=(self.num_hosts * 5 + 1 if observe_progress else self.num_hosts * 4,),
             dtype=np.float32 if observe_progress else np.int32,
         )
-        self.action_space = spaces.Discrete(1 + NUM_BLUE_ACTIONS * NUM_HOSTS)
+        self.action_space = spaces.Discrete(1 + NUM_BLUE_ACTIONS * self.num_hosts)
 
         # Create host objects
         self._hosts: dict[int, Host] = {}
-        for host_id, spec in HOST_SPECS.items():
+        for host_id, kind in enumerate(self.game_map.kinds):
+            spec = KIND_SPECS[kind]
             self._hosts[host_id] = Host(
                 host_id=host_id,
                 hostname=spec["hostname"],
@@ -214,10 +234,10 @@ class NetworkDefenceEnv(gym.Env):
         # Initialize Red Team
         self._red: ScriptedRed = ScriptedRed()
         self._simulated_red: SimulatedRed = SimulatedRed(seed=red_seed)
-        self._red_current_host: int = INTERNET
+        self._red_current_host: int = self.entry_point_host
 
         # Initialize Blue Team
-        self._blue: SimulatedBlue = SimulatedBlue(num_hosts=NUM_HOSTS, seed=blue_seed)
+        self._blue: SimulatedBlue = SimulatedBlue(num_hosts=self.num_hosts, seed=blue_seed)
 
         # Initialize Blue Team observations
         self._init_blue_observations()
@@ -227,7 +247,7 @@ class NetworkDefenceEnv(gym.Env):
         self._rng: np.random.Generator = np.random.default_rng()
         self._db_compromised_this_episode: bool = False
         self._red_contained_before_db: bool = False
-        self._previous_red_position: int = INTERNET
+        self._previous_red_position: int = self.entry_point_host
 
     def _init_blue_observations(self) -> None:
         """Initialize Blue Team observations for all hosts."""
@@ -237,7 +257,7 @@ class NetworkDefenceEnv(gym.Env):
         for host_id, host in self._hosts.items():
             # Host 0 (Internet) starts as EXPLOITED in ground truth
             # Blue's initial observation should reflect this (partial observability)
-            if host_id == INTERNET:
+            if host_id == self.entry_point_host:
                 observed_compromise = CompromiseState.EXPLOITED
                 alert_level = 1  # Low alert for known compromised entry point
             else:
@@ -275,7 +295,8 @@ class NetworkDefenceEnv(gym.Env):
 
         Args:
             seed: RNG seed for full determinism.
-            options: ``{"attack": Attack}`` picks the attack for a designed attacker.
+            options: For a designed attacker, ``{"attack": Attack}`` picks the attack, and
+                ``{"trick_odds": {tricks: weight}}`` makes some kinds of attack more likely.
 
         Returns:
             ``(observation, info)``
@@ -286,7 +307,7 @@ class NetworkDefenceEnv(gym.Env):
         self._rng = np.random.default_rng(seed)
         if seed is not None:
             self._simulated_red = SimulatedRed(seed=seed)
-            self._blue = SimulatedBlue(num_hosts=NUM_HOSTS, seed=seed)
+            self._blue = SimulatedBlue(num_hosts=self.num_hosts, seed=seed)
 
         # Reset host states
         for host in self._hosts.values():
@@ -295,20 +316,24 @@ class NetworkDefenceEnv(gym.Env):
             host.decoy_active = False
 
         # Red starts with host 0 (Internet) compromised
-        self._hosts[INTERNET].compromise_state = CompromiseState.EXPLOITED
+        self._hosts[self.entry_point_host].compromise_state = CompromiseState.EXPLOITED
         # np_random is Gymnasium's generator: seeded resets repeat, others vary.
         if self.attacker == "varying":
             self._red = VaryingRed(self.np_random)
         elif self.attacks:
             attack = (options or {}).get("attack")
             if attack is None:
-                attack = self.attacks[self.np_random.choice(len(self.attacks), p=self.attack_odds)]
+                odds = (options or {}).get("trick_odds")
+                if odds is not None:
+                    weights = np.array([odds[a.tricks] for a in self.attacks])
+                    odds = weights / weights.sum()
+                attack = self.attacks[self.np_random.choice(len(self.attacks), p=odds)]
             self._red = DesignedRed(self.np_random, attack, self.attack_routes)
         else:
             self._red = ScriptedRed()
-        self._simulated_red.reset(initial_host_id=INTERNET)
-        self._red_current_host = INTERNET
-        self._previous_red_position = INTERNET
+        self._simulated_red.reset(initial_host_id=self.entry_point_host)
+        self._red_current_host = self.entry_point_host
+        self._previous_red_position = self.entry_point_host
 
         # Reset Blue Team
         attack = self.current_attack
@@ -406,7 +431,7 @@ class NetworkDefenceEnv(gym.Env):
         terminated: bool = False
         truncated: bool = False
 
-        if self._hosts[DB].compromise_state != CompromiseState.CLEAN:
+        if self._hosts[self.crown_jewel_host].compromise_state != CompromiseState.CLEAN:
             # DB compromised — Red wins
             self._db_compromised_this_episode = True
             terminated = True
@@ -445,7 +470,7 @@ class NetworkDefenceEnv(gym.Env):
 
     def _get_compromised_array(self) -> np.ndarray:
         """Get compromised state as numpy array for scripted Red."""
-        arr = np.zeros(NUM_HOSTS, dtype=np.int32)
+        arr = np.zeros(self.num_hosts, dtype=np.int32)
         for host_id, host in self._hosts.items():
             if host.compromise_state != CompromiseState.CLEAN:
                 arr[host_id] = 1
@@ -453,7 +478,7 @@ class NetworkDefenceEnv(gym.Env):
 
     def _get_isolated_array(self) -> np.ndarray:
         """Get isolated state as numpy array for scripted Red."""
-        arr = np.zeros(NUM_HOSTS, dtype=np.int32)
+        arr = np.zeros(self.num_hosts, dtype=np.int32)
         for host_id, host in self._hosts.items():
             if host.availability_status == AvailabilityStatus.ISOLATED:
                 arr[host_id] = 1
@@ -464,7 +489,7 @@ class NetworkDefenceEnv(gym.Env):
         # The scripted Red's act() method already updates the compromised array
         # We need to sync the Host objects
         compromised = self._get_compromised_array()
-        for host_id in range(NUM_HOSTS):
+        for host_id in range(self.num_hosts):
             if (
                 compromised[host_id] == 1
                 and self._hosts[host_id].compromise_state == CompromiseState.CLEAN
@@ -511,8 +536,8 @@ class NetworkDefenceEnv(gym.Env):
 
         # Decode action
         action_idx = action - 1
-        action_type_idx = action_idx // NUM_HOSTS
-        target_host = action_idx % NUM_HOSTS
+        action_type_idx = action_idx // self.num_hosts
+        target_host = action_idx % self.num_hosts
 
         action_types = [
             BlueActionType.MONITOR,
@@ -532,7 +557,7 @@ class NetworkDefenceEnv(gym.Env):
         true_states = {h_id: h.compromise_state for h_id, h in self._hosts.items()}
 
         try:
-            if target_host == INTERNET and action_type in CLEANING_ACTIONS:
+            if target_host == self.entry_point_host and action_type in CLEANING_ACTIONS:
                 raise ValueError("Red's entry point cannot be cleaned")
             # Execute action through SimulatedBlue
             result = self._blue.execute_action(
@@ -656,9 +681,9 @@ class NetworkDefenceEnv(gym.Env):
                 self._reward_calculator.record_detection("honeyfile", host_id)
 
         # Check for exfiltration events (DB compromised with PIVOTABLE state)
-        if self._hosts[DB].compromise_state == CompromiseState.PIVOTABLE:
+        if self._hosts[self.crown_jewel_host].compromise_state == CompromiseState.PIVOTABLE:
             self._reward_calculator.record_exfiltration(
-                DB, success=True, honeyfile_detected=False
+                self.crown_jewel_host, success=True, honeyfile_detected=False
             )
 
     # ---------------------------------------------------------------- #
@@ -674,8 +699,8 @@ class NetworkDefenceEnv(gym.Env):
         With ``observe_progress``, these are followed by one monitoring flag per
         host and the fraction of the episode that has passed.
         """
-        obs = np.empty(NUM_HOSTS * 4, dtype=np.int32)
-        for i in range(NUM_HOSTS):
+        obs = np.empty(self.num_hosts * 4, dtype=np.int32)
+        for i in range(self.num_hosts):
             blue_obs = self._blue.host_observations.get(i)
             if blue_obs:
                 # Compromise state: 0=CLEAN, 1=EXPLOITED, 2=ESCALATED, 3=PIVOTABLE
@@ -709,7 +734,7 @@ class NetworkDefenceEnv(gym.Env):
             obs[4 * i + 3] = honey_val
 
         if self.observe_progress:
-            monitored = [host in self._blue.monitoring_hosts for host in range(NUM_HOSTS)]
+            monitored = [host in self._blue.monitoring_hosts for host in range(self.num_hosts)]
             progress = self._step_count / self.max_steps
             return np.array([*obs, *monitored, progress], dtype=np.float32)
         return obs
@@ -717,9 +742,9 @@ class NetworkDefenceEnv(gym.Env):
     def _get_info(self) -> dict[str, Any]:
         """Return auxiliary info dict."""
         # Get true states for info
-        compromised = np.zeros(NUM_HOSTS, dtype=np.int32)
-        isolated = np.zeros(NUM_HOSTS, dtype=np.int32)
-        availability = np.zeros(NUM_HOSTS, dtype=np.int32)  # 0=ONLINE, 1=ISOLATED, 2=DEGRADED
+        compromised = np.zeros(self.num_hosts, dtype=np.int32)
+        isolated = np.zeros(self.num_hosts, dtype=np.int32)
+        availability = np.zeros(self.num_hosts, dtype=np.int32)  # 0=ONLINE, 1=ISOLATED, 2=DEGRADED
         for host_id, host in self._hosts.items():
             if host.compromise_state != CompromiseState.CLEAN:
                 compromised[host_id] = 1
@@ -753,7 +778,7 @@ class NetworkDefenceEnv(gym.Env):
 
     def get_adjacency(self) -> dict[int, list[int]]:
         """Return the hosts connected to each host."""
-        return ADJACENCY
+        return {host: list(others) for host, others in enumerate(self.game_map.adjacency)}
 
     def get_host_criticality(self, host_id: int) -> int:
         """Return how important a host is to the business, from 1 to 5."""
@@ -799,8 +824,8 @@ class NetworkDefenceEnv(gym.Env):
         ]
 
         for action_type_idx, action_type in enumerate(action_types):
-            for target_host in range(NUM_HOSTS):
-                action_idx = 1 + action_type_idx * NUM_HOSTS + target_host
+            for target_host in range(self.num_hosts):
+                action_idx = 1 + action_type_idx * self.num_hosts + target_host
                 if action_idx >= num_actions:
                     continue
 
@@ -814,7 +839,7 @@ class NetworkDefenceEnv(gym.Env):
                         can_execute = False
 
                 # Red attacks from its entry point, which Blue does not control
-                if target_host == INTERNET and action_type in CLEANING_ACTIONS:
+                if target_host == self.entry_point_host and action_type in CLEANING_ACTIONS:
                     can_execute = False
 
                 mask[action_idx] = can_execute

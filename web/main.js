@@ -3,7 +3,7 @@
 
 const $ = (id) => document.getElementById(id);
 const brain = new Brain(GAME_DATA);
-const stage = new Stage($("canvas"), GAME_DATA.adjacency);
+const stage = new Stage($("canvas"));
 const percent = (chance) => (chance > 0 && chance < 0.01 ? "<1%" : `${Math.round(chance * 100)}%`);
 const { chances } = GAME_DATA;
 const ACTION_TEXT = {
@@ -18,15 +18,10 @@ const WAIT_TEXT = ["Wait", "Do nothing this turn."];
 const KEYS = ["q", "w", "e", "r", "t", "y"];
 const READING_TIME = { play: 350, watch: 1000, replay: 1000 }; // Pause after each event, in ms
 
-const ROUTES = findRoutes(GAME_DATA.adjacency, 0, DATABASE);
-const DESIGNS = designAttacks(ROUTES);
-const STARTING_ATTACKS = [
-  [[0, 1, 3, 4], []], [[0, 2, 3, 4], []], [[0, 1, 2, 3, 4], []],
-  [[0, 1, 3, 4], ["fast"]], [[0, 2, 3, 4], ["decoy_wise"]], [[0, 1, 2, 3, 4], ["rooted"]],
-  [[0, 1, 3, 4], ["rerouting"]], [[0, 2, 3, 4], ["backdoor"]], [[0, 1, 3, 4], ["disguised"]],
-  [[0, 2, 1, 3, 4], ["breakout"]],
-];
-const STORAGE = "argus-attacks-2";
+const MAPS = GAME_DATA.maps.map((map) => onMap(GAME_DATA, map)); // The first is the original office
+const TRICK_SETS = trickSets();
+const STARTING_ATTACKS = [[], ...TRICKS.map((trick) => [trick]), ["fast", "decoy_wise"]];
+const STORAGE = "argus-attacks-3";
 
 // mode: "play" (you), "watch" (the AI) or "replay" (your finished shift, shown again)
 let run = { id: 0 };
@@ -64,35 +59,39 @@ function meter(chance) {
 
 // ---- Attacks -------------------------------------------------------------- //
 
-/** Attacks seen so far: {attack, origin, stolen, tries}. Kept between visits. */
+/** Attacks seen so far, on any map: {tricks, origin, stolen, tries}. Kept between visits. */
 function loadLibrary() {
   try {
     const saved = JSON.parse(localStorage.getItem(STORAGE));
-    const known = new Set(DESIGNS.map(attackKey));
-    if (Array.isArray(saved) && saved.length > 0 && saved.every((e) => known.has(attackKey(e.attack)))) return saved;
+    const known = new Set(TRICK_SETS.map(tricksKey));
+    if (Array.isArray(saved) && saved.length > 0 && saved.every((e) => known.has(tricksKey(e.tricks)))) return saved;
   } catch { /* Storage blocked or damaged: start fresh */ }
-  return STARTING_ATTACKS.map(([route, tricks]) => ({ attack: { route, tricks }, origin: "known", stolen: 0, tries: 0 }));
+  return STARTING_ATTACKS.map((tricks) => ({ tricks, origin: "known", stolen: 0, tries: 0 }));
 }
 
-let library = loadLibrary();
-const findEntry = (attack) => library.find((entry) => attackKey(entry.attack) === attackKey(attack));
+const pickFrom = (list) => list[Math.floor(Math.random() * list.length)];
+/** The same shift number always plays on the same map. */
+const mapForShift = (shift) => ($("map-choice").value === "original" ? MAPS[0] : MAPS[1 + (shift % (MAPS.length - 1))]);
 
-function recordResult(attack, origin, stolen) {
-  if (!findEntry(attack)) library.push({ attack, origin, stolen: 0, tries: 0 });
-  const entry = findEntry(attack);
+let library = loadLibrary();
+const findEntry = (tricks) => library.find((entry) => tricksKey(entry.tricks) === tricksKey(tricks));
+
+function recordResult(tricks, origin, stolen) {
+  if (!findEntry(tricks)) library.push({ tricks, origin, stolen: 0, tries: 0 });
+  const entry = findEntry(tricks);
   entry.tries += 1;
   entry.stolen += stolen ? 1 : 0;
   try { localStorage.setItem(STORAGE, JSON.stringify(library)); } catch { /* Not kept */ }
 }
 
 /** Wraith's choice for the next shift: half the time something new, once it has a result to build on. */
-function chooseAttack() {
+function planShift(shift, map = mapForShift(shift)) {
   if (library.some((entry) => entry.tries > 0) && Math.random() < 0.5) {
-    const idea = inventAttack(library, ROUTES, (attack, i) => aiResult(90000 + i, attack));
-    if (idea) return { attack: idea.attack, origin: "wraith", parent: idea.parent };
+    const idea = inventAttack(library, map.routes, (attack, i) => aiResult(90000 + i, { map, attack }));
+    if (idea) return { map, attack: idea.attack, origin: "wraith", parent: idea.parent };
   }
-  const { attack, origin } = library[Math.floor(Math.random() * library.length)];
-  return { attack, origin };
+  const { tricks, origin } = pickFrom(library);
+  return { map, attack: { route: pickFrom(map.routes), tricks }, origin };
 }
 
 // ---- Sound ---------------------------------------------------------------- //
@@ -144,11 +143,11 @@ function showWraith() {
 /** The attack as a story: one step per machine, ticked off as Wraith takes them. */
 function showPlan() {
   const { game, plan } = run;
-  $("plan-title").textContent = `Its plan: ${attackName(plan.attack)} (level ${attackLevel(plan.attack)})`;
+  $("plan-title").textContent = `Its plan: ${attackName(plan.attack.tricks)} (level ${attackLevel(plan.attack.tricks)})`;
   $("plan-steps").replaceChildren(...game.route.slice(1).map((host, i) => {
-    const [how, technique] = STEPS[`${game.route[i]}-${host}`];
+    const [how, technique] = stepText(game.route[i], host);
     const state = i < game.position ? "done" : i === game.position ? "now" : "";
-    const item = element("li", `${HOST_NAMES[host]}: ${how} `, state);
+    const item = element("li", `${nameOf(host)}: ${how} `, state);
     item.dataset.mark = state === "done" ? "\u2713" : i + 1;
     item.append(element("small", technique));
     return item;
@@ -160,15 +159,20 @@ function showPlan() {
 function showAttacks(told) {
   const { game, plan, mode } = run;
   const watching = mode === "watch";
-  const guesses = watching ? brain.attackChances(game, DESIGNS) : null;
-  const chanceOf = (attack) => (guesses ? guesses[DESIGNS.findIndex((d) => attackKey(d) === attackKey(attack))] : 0);
+  const guess = watching ? brain.suspicions(game, TRICK_SETS) : null;
+  const chanceOf = (tricks) => (guess ? guess.sets[TRICK_SETS.findIndex((set) => tricksKey(set) === tricksKey(tricks))] : 0);
+  $("path-guess").hidden = !watching;
+  if (watching) {
+    const best = Math.max(...guess.routes);
+    $("path-guess").textContent = `Likeliest path (${percent(best)}): ${routeText(game.data.routes[guess.routes.indexOf(best)])}`;
+  }
   const open = new Set([...$("attacks").querySelectorAll("details[open]")].map((row) => row.dataset.key));
-  const actual = attackKey(plan.attack);
-  const rows = library.map(({ attack, origin, tries, stolen }) => ({
-    key: attackKey(attack), name: attackName(attack), level: attackLevel(attack), chance: chanceOf(attack),
+  const actual = tricksKey(plan.attack.tricks);
+  const rows = library.map(({ tricks, origin, tries, stolen }) => ({
+    key: tricksKey(tricks), name: attackName(tricks), level: attackLevel(tricks), chance: chanceOf(tricks),
     facts: [
-      ["Path:", `${routeText(attack.route)}.`],
-      ...attack.tricks.map((trick) => [`${TRICK_TEXT[trick].word}:`, `${TRICK_TEXT[trick].how} ${TRICK_TEXT[trick].beat}`]),
+      ...(tricks.length ? [] : [["", "No tricks. Any defence works if it's quick enough."]]),
+      ...tricks.map((trick) => [`${TRICK_TEXT[trick].word}:`, `${TRICK_TEXT[trick].how} ${TRICK_TEXT[trick].beat}`]),
       ...(origin === "known" ? [] : [["Origin:", origin === "you" ? "your design." : "invented by Wraith."]]),
       ...(tries ? [["Record:", `stopped ${tries - stolen} of ${tries}.`]] : []),
     ],
@@ -176,7 +180,7 @@ function showAttacks(told) {
   const isListed = rows.some((row) => row.key === actual);
   rows.push({
     key: isListed ? "new" : actual, name: "Something new", level: 0,
-    chance: guesses ? 1 - rows.reduce((sum, row) => sum + row.chance, 0) : 0,
+    chance: guess ? 1 - rows.reduce((sum, row) => sum + row.chance, 0) : 0,
     facts: [["", "Wraith invents attacks by changing what worked before."]],
   });
   if (watching) rows.sort((a, b) => b.chance - a.chance);
@@ -255,7 +259,7 @@ function refresh() {
   [...$("hosts").children].forEach((button, host) => {
     button.disabled = !playing;
     button.setAttribute("aria-pressed", String(playing && selected === host));
-    button.setAttribute("aria-label", `${HOST_NAMES[host]}. ${knownFacts(game, host)}`);
+    button.setAttribute("aria-label", `${nameOf(host)}. ${knownFacts(game, host)}`);
   });
   if (playing) showActions();
   if (busy) return; // The panels change once the turn has played out
@@ -284,21 +288,21 @@ function showActions() {
 
 // ---- Playing -------------------------------------------------------------- //
 
-const newGame = (shift, attack) => new Game(GAME_DATA, attack, diceForShift(shift, attack));
+const newGame = (shift, { map, attack }) => new Game(map, attack, diceForShift(shift, attack));
 const pause = (ms) => new Promise((done) => { setTimeout(done, ms); });
 
-/** @param plan {attack, origin, parent}: what Wraith does this shift */
+/** @param plan {map, attack, origin, parent}: where Wraith attacks this shift, and how */
 function startRun(mode, shift, plan, recorded = null) {
   for (const id of ["start", "end", "design"]) $(id).close();
   clearTimeout(run.timer);
+  useMap(plan.map);
   run = {
-    id: run.id + 1, mode, shift, plan, recorded, game: newGame(shift, plan.attack), actions: [], clues: new Map(),
+    id: run.id + 1, mode, shift, plan, recorded, game: newGame(shift, plan), actions: [], clues: new Map(),
     reveal: mode === "replay" || (mode === "watch" && $("reveal").checked), paused: false, busy: false,
   };
   if (mode === "replay") $("reveal").checked = true;
   selected = null;
   stage.speed = mode === "play" ? 1.3 : Number($("speed").dataset.speed || 1);
-  Object.assign(stage.argus, beside(DATABASE, 1), { swing: 0, lift: 0 });
   $("log").replaceChildren();
   say("wraith", "Wraith is outside, choosing its moment. The shift begins.");
   stage.sync(run.game, run.reveal);
@@ -345,7 +349,7 @@ async function takeTurn(action) {
     if (run !== current) return; // Another shift was started meanwhile
   }
   current.busy = false;
-  if (game.over && mode !== "replay") recordResult(current.plan.attack, current.plan.origin, !game.won);
+  if (game.over && mode !== "replay") recordResult(current.plan.attack.tricks, current.plan.origin, !game.won);
   stage.sync(game, current.reveal || game.over);
   refresh();
   if (game.over) finish();
@@ -353,8 +357,8 @@ async function takeTurn(action) {
 }
 
 /** What the AI scores on the same shift, facing the same attacker. */
-function aiResult(shift, attack) {
-  const game = newGame(shift, attack);
+function aiResult(shift, plan) {
+  const game = newGame(shift, plan);
   while (!game.over) game.step(brain.choices(game)[0].action);
   return game;
 }
@@ -369,13 +373,13 @@ function finish() {
     wraith: plan.parent ? ` Wraith invented it from ${attackName(plan.parent)}.` : " It was one of Wraith's inventions.",
   }[plan.origin];
   $("end-story").textContent = `${game.won ? `${who} held out for all ${game.turn} turns.` : `It fell on turn ${game.turn}.`} `
-    + `The attack was ${attackName(plan.attack)}, level ${attackLevel(plan.attack)}.${source}`;
+    + `It was a level ${attackLevel(plan.attack.tricks)} ${attackName(plan.attack.tricks)}: ${routeText(plan.attack.route)}.${source}`;
   $("end-lessons").replaceChildren(...plan.attack.tricks.map((trick) => {
     const { word, clue, beat } = TRICK_TEXT[trick];
     return boldItem(`${word}.`, `${clue} ${beat}`);
   }));
 
-  const ai = mode === "watch" ? null : aiResult(shift, plan.attack);
+  const ai = mode === "watch" ? null : aiResult(shift, plan);
   const rows = [[ai ? "Your score" : "Argus's score", game]];
   if (ai) rows.push(["Argus on the same shift", ai]);
   $("end-scores").replaceChildren(...rows.flatMap(([name, result]) => [
@@ -404,14 +408,19 @@ function askArgus() {
 
 for (let i = 0; i < GAME_DATA.maxSteps; i++) $("turns").append(element("i"));
 
-PLACES.forEach((place, host) => {
-  const button = element("button");
-  button.type = "button";
-  button.style.left = `${(place.x / WIDTH) * 100}%`;
-  button.style.top = `${(place.y / HEIGHT) * 100}%`;
-  button.onclick = () => { selected = host; refresh(); };
-  $("hosts").append(button);
-});
+/** Put a map on the screen, with a button over each machine. */
+function useMap(map) {
+  showMap(map);
+  stage.setMap(map);
+  $("hosts").replaceChildren(...PLACES.map((place, host) => {
+    const button = element("button");
+    button.type = "button";
+    button.style.left = `${(place.x / WIDTH) * 100}%`;
+    button.style.top = `${(place.y / HEIGHT) * 100}%`;
+    button.onclick = () => { selected = host; refresh(); };
+    return button;
+  }));
+}
 
 [...ACTIONS.map((name) => ACTION_TEXT[name]), WAIT_TEXT].forEach(([name, text], kind) => {
   const button = element("button");
@@ -432,11 +441,16 @@ document.addEventListener("keydown", (event) => {
   else if (key === "z") pickAction(ACTIONS.length);
 });
 
+useMap(MAPS[0]);
+
 const linkedShift = Number(new URLSearchParams(location.search).get("shift"));
 const firstShift = () => (Number.isInteger(linkedShift) && linkedShift > 0 ? linkedShift : randomShift());
-$("start-play").onclick = () => startRun("play", firstShift(), chooseAttack());
-$("start-watch").onclick = () => startRun("watch", firstShift(), chooseAttack());
-$("end-new").onclick = () => startRun(run.mode === "watch" ? "watch" : "play", randomShift(), chooseAttack());
+function startShift(mode, shift) {
+  startRun(mode, shift, planShift(shift));
+}
+$("start-play").onclick = () => startShift("play", firstShift());
+$("start-watch").onclick = () => startShift("watch", firstShift());
+$("end-new").onclick = () => startShift(run.mode === "watch" ? "watch" : "play", randomShift());
 $("end-again").onclick = () => startRun("play", run.shift, run.plan);
 $("end-replay").onclick = () => startRun("replay", run.shift, run.plan, run.recorded ?? run.actions);
 $("ask").onclick = askArgus;
@@ -474,32 +488,49 @@ function addOption(parent, type, value, text) {
   row.append(input, text);
   parent.append(row);
 }
-ROUTES.forEach((route, i) => addOption($("design-routes"), "radio", i, `${ROUTE_NAMES[route.join("-")]}: ${routeText(route)}`));
+let designMap = null;
+
+/** Show a map behind the dialog and list its paths. */
+function designOn(map) {
+  designMap = map;
+  run = { id: run.id + 1 }; // Ends the shift on screen, if any
+  useMap(map);
+  $("design-route").replaceChildren(...map.routes.map((route, i) => {
+    const option = element("option", routeText(route));
+    option.value = i;
+    return option;
+  }));
+}
 TRICKS.forEach((trick) => {
   const { word, does, how } = TRICK_TEXT[trick];
   addOption($("design-tricks"), "checkbox", trick, `${word} (${does}). ${how}`);
 });
-$("design-routes").querySelector("input").checked = true;
 
 function designedAttack() {
   const chosen = [...$("design-tricks").querySelectorAll("input:checked")].map((input) => input.value);
-  return { route: ROUTES[$("design-routes").querySelector("input:checked").value], tricks: chosen };
+  return { route: designMap.routes[$("design-route").value], tricks: chosen };
 }
 $("design").onchange = () => {
-  const attack = designedAttack();
+  const { tricks } = designedAttack();
   for (const input of $("design-tricks").querySelectorAll("input")) {
-    const clashes = !isPossible([...attack.tricks, input.value]);
-    input.disabled = !input.checked && (attack.tricks.length >= MAX_TRICKS || clashes);
+    const clashes = !isPossible([...tricks, input.value]);
+    input.disabled = !input.checked && (tricks.length >= MAX_TRICKS || clashes);
     input.parentElement.title = clashes && !input.checked ? "Doesn't work together with a trick you picked" : "";
   }
-  $("design-name").textContent = attackName(attack);
-  $("design-level").textContent = `level ${attackLevel(attack)}`;
+  $("design-name").textContent = attackName(tricks);
+  $("design-level").textContent = `level ${attackLevel(tricks)}`;
 };
-$("design").onchange();
-$("start-design").onclick = () => { $("start").close(); $("design").showModal(); };
+$("start-design").onclick = () => {
+  clearTimeout(run.timer);
+  designOn(mapForShift(randomShift()));
+  $("design").onchange();
+  $("start").close();
+  $("design").showModal();
+};
+$("design-map").onclick = () => designOn(pickFrom(MAPS));
 $("design-back").onclick = () => { $("design").close(); $("start").showModal(); };
 $("design-launch").onclick = () => {
   const attack = designedAttack();
-  startRun("watch", randomShift(), { attack, origin: findEntry(attack)?.origin ?? "you" });
+  startRun("watch", randomShift(), { map: designMap, attack, origin: findEntry(attack.tricks)?.origin ?? "you" });
 };
 $("start").showModal();

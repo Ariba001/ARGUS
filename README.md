@@ -42,7 +42,7 @@ The defender wins by surviving until the time limit. It loses if the crown jewel
 | Networks | MLP, or a message-passing graph network (plain PyTorch) that plays any map of up to 10 hosts |
 | Topologies | 5-host original, enterprise, random |
 | Graphs | NetworkX |
-| Attackers | Scripted (fixed path) and Varying (random route and timing) on every topology; Designed (184 attacks built from routes and tricks) on the 5-host network |
+| Attackers | Scripted (fixed path) and Varying (random route and timing) on every topology; Designed (built from routes and tricks) on the 5-host network and the game maps |
 
 ---
 
@@ -83,6 +83,7 @@ ARGUS/
 │   ├── red_actions.py        # Simulated attacker actions
 │   ├── red_scripted.py       # Scripted attackers
 │   ├── attacks.py            # Attack designs: a route plus up to three tricks
+│   ├── game_maps.py          # Random office networks for the browser game
 │   ├── graph_observation.py  # Common observation for any network, and evidence memory
 │   ├── reward.py             # Multi-objective reward calculator
 │   ├── graph.py              # NetworkX topology builder
@@ -289,26 +290,28 @@ Open `web/index.html` in a browser; nothing needs installing.
 
 - **Defend it yourself:** the attacker, Wraith, stays hidden until your decoys, scans or monitors find it. Afterwards you see which attack it was, the AI's score on the same shift, and a replay with Wraith revealed.
 - **Watch the AI:** the left side shows Wraith's plan step by step and which attack Argus suspects; the right side shows Argus's last move, what it knew at the time and what it is considering. It is never told the attack.
-- **Design an attack:** pick a path and up to three tricks, and send it at Argus.
+- **Design an attack:** pick a network, a path and up to three tricks, and send it at Argus.
+
+Every shift can take place on a different network: 60 random ones with 6 to 8 machines, none used in training, or the original office. No single machine on a random network blocks every path. The same shift number always gives the same network.
 
 Every event gets a one-sentence explanation. Clues and tips use only what the defender could see; `tests/web_words.js` checks that they never reveal Wraith and that each clue is right more often than wrong.
 
-Wraith also invents attacks. It changes the route or one trick of whatever has worked before, rehearses up to six ideas against Argus, and uses the strongest. New attacks join the list, which the browser remembers.
+Wraith also invents attacks. It changes one trick of whatever has worked before, rehearses up to six ideas against Argus, and uses the strongest. New attacks join the list, which the browser remembers.
 
 | File | Job |
 |------|-----|
 | `rules.js` | The game rules, mirroring `env/network.py` |
-| `designer.js` | Finds paths, builds attacks and invents new ones |
+| `designer.js` | Builds attacks and invents new ones |
 | `ai.js` | Runs the trained GNN: moves, and suspicions about the attack |
 | `words.js` | Everything the game says: steps, clues, tips and explanations |
 | `draw.js` | Characters and animation; decides nothing |
 | `main.js` | Buttons, turns, log and sound |
-| `data.js` | Generated: network, reward numbers and AI weights |
+| `data.js` | Generated: networks, reward numbers and AI weights |
 
 After changing a rule, a reward or the AI, regenerate the data and run the tests:
 
 ```bash
-python scripts/export_web_data.py --checkpoint logs/attack_study2/focused_seed_1/checkpoints/ppo_final.pt
+python scripts/export_web_data.py --checkpoint logs/map_study/many_maps_seed_1/checkpoints/ppo_final.pt
 python -m pytest tests/test_web_game.py
 ```
 
@@ -362,7 +365,7 @@ Three pairs are not allowed because they make no sense or could not be detected 
 | Defender | Trained designs: reward | Survival | New designs: reward | Survival |
 |----------|-------------------------|----------|---------------------|----------|
 | PPO, equal practice | 1881 ± 54 | 0.90 | 1329 ± 48 | 0.70 |
-| **PPO, practising most on attacks that beat it (in the game)** | 1848 ± 10 | **0.93** | **1451 ± 55** | 0.82 |
+| **PPO, practising most on attacks that beat it** | 1848 ± 10 | **0.93** | **1451 ± 55** | 0.82 |
 | Hand-written evidence rules (their teacher) | 1613 | 0.81 | 603 | 0.52 |
 | PPO without memory | 1420 ± 123 | 0.69 | 671 ± 366 | 0.40 |
 | Honeyfile + isolate | 1249 | 0.49 | 713 | 0.28 |
@@ -372,11 +375,30 @@ Three pairs are not allowed because they make no sense or could not be detected 
 
 > **What this shows.** Practising more on lost attacks (`focus_on_losses`) makes the agent safer on unfamiliar ones, for about the same reward on familiar ones. Memory still matters most.
 >
-> **The agent in the game** is seed 1, chosen on separate episodes of trained designs. On its own it scores 1834 with 0.90 survival on trained designs, and 1383 with 0.77 on new ones. Over all 184 designs it stops 100% of level 1 attacks (no tricks), 97% of level 2, 92% of level 3 and 81% of level 4.
->
 > **Limits.** On new designs, isolating the server at once is still safer (0.92 against 0.82 on average), though it scores less. The agent's guesses about the attack are uneven: on new designs it is right about fast, rooted and rerouting only about half the time, no better than a coin flip. An earlier version with four tricks and 44 designs gave higher scores; the numbers are not comparable because the attacks are harder now.
 
 Reproduce with `python run_attack_study.py --steps 150000 --output_dir logs/attack_study2`.
+
+### New maps and designed attacks together (the agent in the game)
+
+`env/game_maps.py` builds small office networks. One GNN trained on 200 of them plus the original network; 60 more were kept out of training. 300,000 steps, 3 seeds, 480 evaluation episodes per column. Each cell shows reward, then survival.
+
+| Defender | Original map | Training maps | New maps | New maps, new attacks |
+|----------|--------------|---------------|----------|-----------------------|
+| **PPO trained on many maps** | 1783 ± 46, 0.94 | **2640 ± 25**, 0.86 | **2552 ± 53**, 0.87 | **2066 ± 65**, 0.73 |
+| PPO trained on the original map only | **1913 ± 35**, 0.96 | 2353 ± 162, 0.81 | 2219 ± 139, 0.79 | 1506 ± 224, 0.52 |
+| Hand-written evidence rules (their teacher) | 1610, 0.81 | 2250, 0.66 | 2067, 0.63 | 1084, 0.36 |
+| Honeyfile + isolate | 1226, 0.48 | 2121, 0.54 | 1987, 0.53 | 1111, 0.23 |
+| Rule-Based SOAR | 1141, 0.72 | 1849, 0.47 | 1793, 0.47 | 888, 0.16 |
+| Isolate every host next to the database | 1374, **1.00** | 986, **1.00** | 1053, **1.00** | 990, **1.00** |
+
+> **What this shows.** Training on many maps costs a little on the original one and gains on maps it has never seen, most of all when the attack is new as well. The many-maps agent does as well on new maps as on its training maps, so it learned to read a network instead of memorising some.
+>
+> **The agent in the game** is seed 1, chosen on separate episodes of training maps and trained attacks. It scores 2543 with 0.87 survival on new maps, and 2118 with 0.75 when the attacks are new too. On the 60 game maps it stops 100% of level 1 attacks (no tricks), 95% of level 2, 89% of level 3 and 80% of level 4.
+>
+> **Limits.** Cutting off every host next to the database always survives, for less than half the reward: the reward settings value keeping hosts online over never losing the database. On new maps with new attacks, the agent's guesses about fast and rerouting are close to a coin flip, and it is wrong about rooted more often than right.
+
+Reproduce with `python run_map_study.py --steps 300000`.
 
 ### 7-host enterprise network
 
@@ -422,9 +444,9 @@ Report the **seed**, **number of training steps** and **evaluation episodes** wi
 - [x] Attackers with several routes and tricks, and new designs
 - [ ] Train Argus against the attacks Wraith invents
 - [x] Browser game with replay and playable mode
-- [ ] Browser game on new random networks
-- [ ] Teach the many-networks GNN to react, using demonstrations
-- [ ] Curriculum learning across topologies
+- [x] Browser game on new random networks
+- [x] Teach the many-networks GNN to react, using demonstrations
+- [ ] Curriculum learning that keeps its weights across topologies
 - [ ] Multi-agent training (learning Red and Blue together)
 - [ ] MITRE ATT&CK mapping for actions
 

@@ -18,12 +18,13 @@ torch.set_num_threads(1)  # Many tiny batches: threads only get in the way
 
 from agents.gnn_encoder import GNNActorCritic
 from agents.ppo_agent import make_baselines, make_env
-from env.attacks import design_attacks
+from env.attacks import TRICKS, design_attacks
+from env.game_maps import CLASSIC, map_collection
 from env.graph_observation import BASE_SIZE, HISTORY_FEATURES, MAX_HOSTS
 from scripts.export_web_data import GNN_CONFIG, PREFIX, build_data
 
 ROOT = Path(__file__).parent.parent
-N = 5
+MAPS = [CLASSIC, *map_collection()[1]]  # In the order of web/data.js
 
 pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="needs Node.js")
 
@@ -65,13 +66,14 @@ def exported_network() -> GNNActorCritic:
 
 
 def snapshot(env, obs: np.ndarray, info: dict) -> dict:
+    n = env.num_hosts
     return {
-        "seen": obs[: 4 * N].astype(int).tolist(),
-        "monitored": obs[4 * MAX_HOSTS : 10 * MAX_HOSTS : 6][:N].astype(int).tolist(),
+        "seen": obs[: 4 * n].astype(int).tolist(),
+        "monitored": obs[4 * MAX_HOSTS : 10 * MAX_HOSTS : 6][:n].astype(int).tolist(),
         "compromised": info["compromised"].tolist(),
         "red": int(info["red_position"]),
-        "legal": env.get_action_mask()[1:].reshape(6, MAX_HOSTS)[:, :N].tolist(),
-        "evidence": obs[BASE_SIZE:].reshape(MAX_HOSTS, HISTORY_FEATURES)[:N].tolist(),
+        "legal": env.get_action_mask()[1:].reshape(6, MAX_HOSTS)[:, :n].tolist(),
+        "evidence": obs[BASE_SIZE:].reshape(MAX_HOSTS, HISTORY_FEATURES)[:n].tolist(),
     }
 
 
@@ -79,15 +81,18 @@ def add_ai_outputs(turns: list[dict], observations: list[np.ndarray], network: G
     obs = torch.tensor(np.array(observations))
     with torch.no_grad():
         logits = network(obs)[0].numpy()
-        decoded = torch.cat(network.decode_logits(network.encode(obs)[1]), dim=1)
+        decoded = torch.cat(network.decode_logits(*network.encode(obs)), dim=1)
     for turn, scores, guess in zip(turns, logits, decoded):
-        turn["logits"] = [scores[0], *scores[1:].reshape(6, MAX_HOSTS)[:, :N].ravel()]
-        turn["decoded"] = guess.tolist()
+        n = len(turn["compromised"])
+        turn["logits"] = [scores[0], *scores[1:].reshape(6, MAX_HOSTS)[:, :n].ravel()]
+        turn["decoded"] = guess[: len(TRICKS) + n].tolist()  # The rest is padding
 
 
-def play(seed: int, defender: str, network: GNNActorCritic, attacker: str) -> tuple[dict, list[dict]]:
+def play(
+    seed: int, defender: str, network: GNNActorCritic, attacker: str, map_index: int
+) -> tuple[dict, list[dict]]:
     """Play one Python episode; return the recording and what happened each turn."""
-    env = make_env(replace(GNN_CONFIG, attacker=attacker))
+    env = make_env(replace(GNN_CONFIG, attacker=attacker), topology=MAPS[map_index])
     policy = make_baselines(env, seed)[defender]
     obs, info = env.reset(seed=seed)
     red, blue = env.env._red, env.env._blue
@@ -106,6 +111,7 @@ def play(seed: int, defender: str, network: GNNActorCritic, attacker: str) -> tu
         turns.append(snapshot(env, obs, info) | {"reward": reward, "over": done, "won": survived})
     add_ai_outputs(turns, observations, network)
     recording = {
+        "map": map_index,
         "attack": {"route": attack.route, "tricks": attack.tricks},
         "waits": [first_wait, *red._rng.values],
         "rolls": blue.rng.values,
@@ -117,10 +123,10 @@ def play(seed: int, defender: str, network: GNNActorCritic, attacker: str) -> tu
 def test_browser_game_matches_python_turn_by_turn() -> None:
     network = exported_network()
     games = [
-        play(seed, defender, network, attacker)
-        for defender, count in (("Random", 80), ("HoneyfileReact", 30), ("RuleBasedSOAR", 20), ("Evidence", 30))
+        play(seed, defender, network, attacker, map_index)
+        for defender, count in (("Random", 60), ("HoneyfileReact", 20), ("RuleBasedSOAR", 20), ("Evidence", 30))
         for seed in range(count)
-        for attacker in ("designed", "new")
+        for attacker, map_index in (("designed", 0), ("new", 0), ("designed", 1 + seed % 60), ("new", 60 - seed % 60))
     ]
     result = subprocess.run(
         ["node", str(ROOT / "tests/web_replay.js")],
@@ -131,10 +137,7 @@ def test_browser_game_matches_python_turn_by_turn() -> None:
     )
     assert result.returncode == 0, result.stderr
     output = json.loads(result.stdout)
-    env = make_env(GNN_CONFIG)
-    assert output["routes"] == env.attack_routes
-    designs = [{"route": list(a.route), "tricks": list(a.tricks)} for a in design_attacks(env.attack_routes)]
-    assert output["designs"] == designs
+    assert output["trickSets"] == [list(a.tricks) for a in design_attacks([[0, 1]])]
     replays = output["results"]
     assert len(replays) == len(games)
     for (_, expected), replay in zip(games, replays):

@@ -30,6 +30,7 @@
       <h3>Clues so far</h3>
       <ul id="clues"></ul>
       <h3 id="attacks-title">Attacks it may use</h3>
+      <p class="known" id="path-guess" hidden></p>
       <div id="attacks"></div>
     </section>
 
@@ -80,6 +81,12 @@
       <li><b>Read the clues.</b> Each attack has tricks. The left side collects what gives them away.</li>
       <li><b>Answer it.</b> Kill throws it back a machine. Isolate cuts a machine off, but it stops earning.</li>
     </ol>
+    <label class="choice" for="map-choice">Network
+      <select id="map-choice">
+        <option value="new">A different one every shift</option>
+        <option value="original">The original office (easiest to learn)</option>
+      </select>
+    </label>
     <div class="dialog-buttons">
       <button type="button" id="start-play" class="primary">Defend it yourself</button>
       <button type="button" id="start-watch">Watch the AI</button>
@@ -93,7 +100,10 @@
     <p>Pick a path and up to three tricks. Argus isn't told what's coming.</p>
     <fieldset>
       <legend>Path to the database</legend>
-      <div id="design-routes"></div>
+      <div class="path-row">
+        <select id="design-route" aria-label="Path to the database"></select>
+        <button type="button" id="design-map">Other network</button>
+      </div>
     </fieldset>
     <fieldset>
       <legend>Tricks</legend>

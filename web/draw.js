@@ -4,13 +4,25 @@
 
 const WIDTH = 1000;
 const HEIGHT = 560;
-const PLACES = [
-  { x: 128, y: 300, label: "Internet" },
-  { x: 325, y: 175, label: "Firewall" },
-  { x: 405, y: 435, label: "Workstation" },
-  { x: 635, y: 290, label: "Server" },
-  { x: 850, y: 290, label: "Database" },
-];
+let PLACES = []; // Where each machine of the current map is drawn
+const SHAPES = {
+  internet: "globe", firewall: "wall", workstation: "computer", website: "browser", mail: "envelope",
+  server: "rack", files: "folder", backup: "discs", database: "vault",
+};
+const ROWS = { 1: [290], 2: [165, 420], 3: [108, 283, 458] };
+
+/** Internet on the left, then the machines it reaches, those next to the database, and the database. */
+function layOut({ adjacency }) {
+  const last = adjacency.length - 1;
+  const places = [];
+  places[0] = { x: 128, y: 300 };
+  places[last] = { x: 880, y: 290 };
+  for (const [column, x] of [[adjacency[0], 365], [adjacency[last], 625]]) {
+    // Every second machine sits further right, so links within a column stay visible
+    column.forEach((host, i) => { places[host] = { x: x + (i % 2) * 62, y: ROWS[column.length][i] }; });
+  }
+  return places;
+}
 const TEAL = "#35d6c4";
 const GOLD = "#f2c14e";
 const RED = "#ff4565";
@@ -22,19 +34,29 @@ const ease = (p) => (p < 0.5 ? 2 * p * p : 1 - (-2 * p + 2) ** 2 / 2);
 const beside = (host, side) => ({ x: PLACES[host].x + side * (side > 0 ? 82 : 74), y: PLACES[host].y + 34 });
 
 class Stage {
-  constructor(canvas, adjacency) {
+  constructor(canvas) {
     this.canvas = canvas;
     this.ctx = canvas.getContext("2d");
-    this.cables = adjacency.flatMap((others, a) => others.filter((b) => b > a).map((b) => [a, b]));
     this.effects = new Set();
     this.speed = 1;
     this.shake = 0;
     this.textScale = 1;
-    this.hosts = PLACES.map(() => ({ infected: false, unseen: false, state: 0, decoy: false, watched: false, ticks: 0 }));
-    this.argus = { ...beside(4, 1), swing: 0, lift: 0 };
-    this.wraith = { ...beside(0, -1), alpha: 1, lean: 0 };
+    this.cables = [];
+    this.hosts = [];
+    this.argus = { x: 0, y: 0, swing: 0, lift: 0 };
+    this.wraith = { x: 0, y: 0, alpha: 0, lean: 0 };
     new ResizeObserver(() => this.resize()).observe(canvas);
     requestAnimationFrame((t) => this.frame(t));
+  }
+
+  setMap(map) {
+    PLACES = layOut(map);
+    this.kinds = map.hosts.map((host) => host.kind);
+    this.cables = map.adjacency.flatMap((others, a) => others.filter((b) => b > a).map((b) => [a, b]));
+    this.hosts = PLACES.map(() => ({ infected: false, unseen: false, state: 0, decoy: false, watched: false, ticks: 0 }));
+    this.path = null;
+    Object.assign(this.argus, beside(PLACES.length - 1, 1), { swing: 0, lift: 0 });
+    Object.assign(this.wraith, beside(0, -1), { alpha: 1, lean: 0 });
   }
 
   resize() {
@@ -65,11 +87,13 @@ class Stage {
     this.wraith.alpha = reveal || at !== null ? 1 : 0;
   }
 
-  /** Where the defender would guess Wraith is: the flagged machine nearest the database. */
+  /** Where the defender would guess Wraith is: the flagged machine nearest the database, then the latest. */
   suspectedHost(game) {
-    const flagged = game.seenCompromised.map((seen, host) => (seen ? host : -1));
-    const nearest = Math.max(...flagged);
-    return nearest > game.entry ? nearest : null;
+    const hops = (host) => game.data.mapFeatures[host][3];
+    const foundAt = (host) => game.evidence.hosts[host].lastFound;
+    const flagged = [...game.seenCompromised.keys()].filter((host) => game.seenCompromised[host] && host !== game.entry);
+    flagged.sort((a, b) => hops(a) - hops(b) || foundAt(b) - foundAt(a));
+    return flagged[0] ?? null;
   }
 
   /** Run `draw(progress)` every frame for a while, on top of the scene. */
@@ -92,7 +116,7 @@ class Stage {
   say(host, text, colour) {
     const { x, y } = PLACES[host];
     return this.effect(1100, (p) => {
-      this.text(text, x, y - 92 - p * 14, colour, 21, 1 - Math.max(0, p - 0.7) / 0.3);
+      this.text(text, x, Math.max(42, y - 92) - p * 14, colour, 21, 1 - Math.max(0, p - 0.7) / 0.3);
     });
   }
 
@@ -293,8 +317,8 @@ class Stage {
     this.line(228, 24, 228, HEIGHT - 24);
     c.setLineDash([]);
     if (this.textScale > 1.2) return; // No room for these on a phone
-    this.text("Outside", 128, 536, "#c98a9c", 17);
-    this.text("Your network", 292, 536, "#7fb9bd", 17);
+    this.text("Outside", 128, 30, "#c98a9c", 17);
+    this.text("Your network", 296, 30, "#7fb9bd", 17);
   }
 
   cable(a, b) {
@@ -337,7 +361,7 @@ class Stage {
     c.restore();
   }
 
-  host(host, { x, y, label }, id) {
+  host(host, { x, y }, id) {
     const c = this.ctx;
     const colour = host.infected ? RED : host.state === 0 ? "#6fa8ff" : "#5d6b8f";
     c.save();
@@ -352,7 +376,7 @@ class Stage {
     c.fillStyle = "#16224a";
     c.lineWidth = 3;
     c.lineJoin = c.lineCap = "round";
-    [this.globe, this.wall, this.computer, this.rack, this.vault][id].call(this, c, colour);
+    this[SHAPES[this.kinds[id]]](c, colour, host.infected);
     if (host.infected) this.cracks(c, id);
     c.restore();
 
@@ -361,7 +385,7 @@ class Stage {
     if (host.decoy) this.decoy(x - 34, y + 22, 1);
     if (host.watched) this.eye(x, y - 78, 17, GOLD, 1);
     const note = host.infected ? (host.unseen ? "breached, not yet seen" : "breached") : ["", "isolated", `restoring, ${host.ticks} left`][host.state];
-    this.text(label, x, y + 48 + 14 * this.textScale, "#dfe8f7", 18);
+    this.text(nameOf(id), x, y + 48 + 14 * this.textScale, "#dfe8f7", 18);
     if (note) this.text(note, x, y + 48 + 32 * this.textScale, host.infected ? "#ff8b9f" : STEEL, 14);
   }
 
@@ -419,13 +443,70 @@ class Stage {
     }
   }
 
-  vault(c) {
-    c.strokeStyle = this.hosts[4].infected ? RED : GOLD;
+  browser(c, colour) {
+    this.box(-38, -52, 76, 66, 6);
+    this.line(-38, -36, 38, -36);
+    c.fillStyle = colour;
+    for (let i = 0; i < 3; i++) c.fillRect(-31 + i * 9, -47, 5, 5);
+    c.globalAlpha = 0.75;
+    c.fillRect(-29, -27, 26, 18);
+    for (let i = 0; i < 3; i++) c.fillRect(4, -27 + i * 8, 25, 3);
+    c.fillRect(-29, -1, 58, 3);
+    c.globalAlpha = 1;
+  }
+
+  envelope(c) {
+    this.box(-38, -44, 76, 54, 5);
+    c.beginPath();
+    c.moveTo(-36, -41);
+    c.lineTo(0, -12);
+    c.lineTo(36, -41);
+    c.stroke();
+    c.lineWidth = 1.5;
+    this.line(-36, 7, -11, -20);
+    this.line(36, 7, 11, -20);
+  }
+
+  folder(c) {
+    c.beginPath();
+    c.moveTo(-38, 12);
+    c.lineTo(-38, -46);
+    c.lineTo(-12, -46);
+    c.lineTo(-4, -36);
+    c.lineTo(38, -36);
+    c.lineTo(38, 12);
+    c.closePath();
+    c.fill();
+    c.stroke();
+    c.lineWidth = 1.5;
+    this.box(-27, -27, 54, 30, 2);
+    this.line(-19, -18, 19, -18);
+    this.line(-19, -10, 10, -10);
+  }
+
+  discs(c) {
+    for (let i = 0; i < 3; i++) {
+      const y = 8 - i * 21;
+      c.beginPath();
+      c.ellipse(0, y, 33, 10, 0, 0, Math.PI);
+      c.lineTo(-33, y - 15);
+      c.ellipse(0, y - 15, 33, 10, 0, Math.PI, Math.PI * 2);
+      c.lineTo(33, y);
+      c.fill();
+      c.stroke();
+      c.beginPath();
+      c.ellipse(0, y - 15, 33, 10, 0, 0, Math.PI * 2);
+      c.stroke();
+    }
+  }
+
+  vault(c, colour, infected) {
+    c.strokeStyle = infected ? RED : GOLD;
     this.box(-40, -60, 80, 82, 8);
     c.beginPath();
     c.arc(0, -19, 27, 0, 7);
     c.stroke();
-    const open = this.hosts[4].infected ? 0.8 : 0;
+    const open = infected ? 0.8 : 0;
     for (let i = 0; i < 6; i++) {
       const a = (i * Math.PI) / 3 + open;
       this.line(Math.cos(a) * 8, -19 + Math.sin(a) * 8, Math.cos(a) * 19, -19 + Math.sin(a) * 19);

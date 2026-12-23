@@ -22,6 +22,7 @@ from torch.distributions import Categorical
 
 from agents.gnn_encoder import GNNActorCritic
 from env.flexible_network import FlexibleNetworkDefenceEnv, TopologyConfig
+from env.game_maps import CLASSIC, GameMap, map_collection
 from env.graph_observation import BASE_SIZE, HISTORY_FEATURES, GraphObservation, ManyNetworks
 from env.network import NetworkDefenceEnv
 from env.red_scripted import ATTACK_ROUTES
@@ -668,7 +669,7 @@ TRAINING_NETWORKS = range(100)
 def make_env(
     config: PPOConfig | None = None,
     seed: int | None = None,
-    topology: str = "original",
+    topology: str | GameMap = "original",
     topology_seed: int = 42,
 ) -> NetworkDefenceEnv | FlexibleNetworkDefenceEnv | GraphObservation | ManyNetworks:
     """Create the environment for a topology.
@@ -677,12 +678,17 @@ def make_env(
         config: Episode length, attacker and observation settings
         seed: Environment seed (defaults to ``config.seed``)
         topology: "original"/"5-host", "enterprise"/"7-host", "random", or "many": a
-            different one of the ``TRAINING_NETWORKS`` random networks every episode
+            different one of the ``TRAINING_NETWORKS`` random networks every episode, or
+            "game": a different training map of the browser game, or one ``GameMap``
         topology_seed: Which random network to build, for ``topology="random"``
     """
     cfg = config or PPOConfig()
     env_seed = seed if seed is not None else cfg.seed
     graph_obs = cfg.graph_obs or cfg.use_gnn
+    if topology == "game":
+        # The original map comes up more often than each generated one
+        maps = [CLASSIC] * 10 + map_collection()[0]
+        return ManyNetworks([make_env(cfg, env_seed, game_map) for game_map in maps])
     if topology == "many":
         if not graph_obs:
             raise ValueError('topology="many" needs graph_obs or use_gnn: network sizes differ')
@@ -697,7 +703,9 @@ def make_env(
         "attacker": cfg.attacker,
         "observe_progress": cfg.observe_progress or graph_obs,
     }
-    if topology in ("original", "5-host"):
+    if isinstance(topology, GameMap):
+        env = NetworkDefenceEnv(game_map=topology, **settings)
+    elif topology in ("original", "5-host"):
         env = NetworkDefenceEnv(**settings)
     elif topology in ("enterprise", "7-host"):
         env = FlexibleNetworkDefenceEnv(topology="enterprise", **settings)
@@ -855,6 +863,7 @@ class HoneyfileDefender:
         self.watched = sorted(set(distance) - {entry, crown}, key=lambda h: (distance[h], h))
         first_hops = {route[1] for route in routes}
         self.decoys = [host for host in self.watched if host in first_hops]
+        self.last_line = [host for host in self.watched if distance[host] == 1]
         self.num_hosts = num_hosts
 
     def select_action(self, obs: np.ndarray, action_mask: np.ndarray | None = None) -> int:
@@ -875,11 +884,6 @@ class KillDefender(HoneyfileDefender):
 
     Next to the crown jewel a failed kill could lose the game, so there it isolates.
     """
-
-    def __init__(self, routes: list[list[int]] = ATTACK_ROUTES, num_hosts: int = 5) -> None:
-        super().__init__(routes, num_hosts)
-        distance = hosts_by_distance(routes)
-        self.last_line = [host for host in self.watched if distance[host] == 1]
 
     def select_action(self, obs: np.ndarray, action_mask: np.ndarray | None = None) -> int:
         n = self.num_hosts
@@ -919,6 +923,19 @@ class EvidenceDefender(KillDefender):
         for host in reachable:
             if obs[4 * n + 6 * host] == 0:
                 return 1 + host  # MONITOR
+        return 0
+
+
+class CutOffDefender(HoneyfileDefender):
+    """Isolate every host next to the crown jewel, and again if one comes back online.
+
+    The simplest safe plan on any map: it needs no detection, but the hosts stop earning.
+    """
+
+    def select_action(self, obs: np.ndarray, action_mask: np.ndarray | None = None) -> int:
+        for host in self.watched:
+            if host in self.last_line and obs[4 * host + 1] == 0:
+                return 1 + 4 * self.num_hosts + host  # ISOLATE_HOST
         return 0
 
 
@@ -1032,7 +1049,19 @@ def make_baselines(env: NetworkDefenceEnv, seed: int = 42) -> dict[str, Any]:
     baselines["HoneyfileKill"] = KillDefender(routes, num_hosts)
     if getattr(env, "history", False):
         baselines["Evidence"] = EvidenceDefender(routes, num_hosts)
+        baselines["CutOffDatabase"] = CutOffDefender(routes, num_hosts)
     return baselines
+
+
+class TeacherForEveryMap:
+    """One hand-written defender per map, using the one that fits the map being played."""
+
+    def __init__(self, env: ManyNetworks, name: str) -> None:
+        self.env = env
+        self.defenders = {id(network): make_baselines(network)[name] for network in env.networks}
+
+    def select_action(self, obs: np.ndarray, action_mask: np.ndarray | None = None) -> int:
+        return self.defenders[id(self.env.current)].select_action(obs, action_mask)
 
 
 def run_baseline_evaluation(

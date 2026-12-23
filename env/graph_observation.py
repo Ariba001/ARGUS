@@ -13,7 +13,7 @@ import gymnasium as gym
 import numpy as np
 from gymnasium import spaces
 
-from env.attacks import TRICKS
+from env.attacks import TRICKS, Attack
 from env.flexible_network import FlexibleNetworkDefenceEnv
 from env.network import NetworkDefenceEnv
 
@@ -195,10 +195,10 @@ class GraphObservation(gym.Wrapper):
         return self.env.get_host_name(host_id)
 
     def attack_label(self) -> np.ndarray:
-        """The answer to "which attack is this?": one flag per trick, then the route's index."""
+        """The answer to "which attack is this?": a flag per trick, then per host on its route."""
         attack = self.env.current_attack
         flags = [attack.has(trick) for trick in TRICKS]
-        return np.array([*flags, self.attack_routes.index(list(attack.route))], dtype=np.float32)
+        return np.array([*flags, *(host in attack.route for host in range(MAX_HOSTS))], dtype=np.float32)
 
 
 class ManyNetworks(gym.Env):
@@ -207,6 +207,7 @@ class ManyNetworks(gym.Env):
     def __init__(self, networks: list[GraphObservation]) -> None:
         self.networks = networks
         self.current = networks[0]
+        self.history = self.current.history
         self.observation_space = self.current.observation_space
         self.action_space = self.current.action_space
 
@@ -214,12 +215,19 @@ class ManyNetworks(gym.Env):
     def crown_jewel_host(self) -> int:
         return self.current.crown_jewel_host
 
+    @property
+    def current_attack(self) -> Attack | None:
+        return self.current.unwrapped.current_attack
+
+    def attack_label(self) -> np.ndarray:
+        return self.current.attack_label()
+
     def reset(
         self, *, seed: int | None = None, options: dict[str, Any] | None = None
     ) -> tuple[np.ndarray, dict[str, Any]]:
         super().reset(seed=seed)
         self.current = self.networks[self.np_random.integers(len(self.networks))]
-        return self.current.reset(seed=seed)
+        return self.current.reset(seed=seed, options=options)
 
     def step(self, action: int) -> tuple[np.ndarray, float, bool, bool, dict[str, Any]]:
         return self.current.step(action)

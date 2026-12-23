@@ -1,4 +1,4 @@
-"""Write web/data.js: the 5-host network, reward numbers and trained AI for the game.
+"""Write web/data.js: the maps, reward numbers and trained AI for the game.
 
 Example:
     python scripts/export_web_data.py --checkpoint logs/my_run/checkpoints/ppo_final.pt
@@ -22,7 +22,7 @@ from agents.gnn_encoder import GNNActorCritic
 from agents.ppo_agent import PPOAgent, PPOConfig, make_env
 from env.attacks import DISGUISE, HOLDS, TRICKS
 from env.blue_actions import BLUE_ACTION_DEFINITIONS, BlueActionType, SimulatedBlue
-from env.network import NUM_HOSTS
+from env.game_maps import CLASSIC, CRITICALITY, GameMap, map_collection
 from env.reward import RewardConfig, load_reward_config
 
 OUTPUT = Path(__file__).parent.parent / "web" / "data.js"
@@ -68,20 +68,24 @@ def reward_numbers(r: RewardConfig) -> dict[str, Any]:
     }
 
 
+def map_data(game_map: GameMap) -> dict[str, Any]:
+    env = make_env(GNN_CONFIG, topology=game_map)
+    return {
+        "hosts": [{"kind": kind, "criticality": CRITICALITY[kind]} for kind in game_map.kinds],
+        "adjacency": [list(others) for others in game_map.adjacency],
+        "routes": env.attack_routes,
+        "mapFeatures": [[round(float(x), 4) for x in facts] for facts in env._map_features[: env.num_hosts]],
+    }
+
+
 def build_data(network: GNNActorCritic) -> dict[str, Any]:
-    env = make_env(GNN_CONFIG)
-    definitions, blue = BLUE_ACTION_DEFINITIONS, SimulatedBlue(num_hosts=NUM_HOSTS)
+    definitions, blue = BLUE_ACTION_DEFINITIONS, SimulatedBlue(num_hosts=5)
     state = network.state_dict()
     weights = np.concatenate([t.numpy().astype("<f4").ravel() for t in state.values()])
-    adjacency = env.env.get_adjacency()
     return {
         "maxSteps": GNN_CONFIG.max_episode_steps,
-        "hosts": [
-            {"name": env.get_host_name(h), "criticality": env.env.get_host_criticality(h)}
-            for h in range(NUM_HOSTS)
-        ],
-        "adjacency": [list(adjacency[h]) for h in range(NUM_HOSTS)],
-        "routes": env.attack_routes,
+        # The original map first, then maps the AI never trained on
+        "maps": [map_data(game_map) for game_map in (CLASSIC, *map_collection()[1])],
         "tricks": list(TRICKS),
         "chances": {
             "monitor": definitions[BlueActionType.MONITOR]["detection_probability"],
@@ -94,7 +98,6 @@ def build_data(network: GNNActorCritic) -> dict[str, Any]:
             "restoreTurns": definitions[BlueActionType.RESTORE_FROM_BACKUP]["recovery_ticks"],
         },
         "reward": reward_numbers(load_reward_config()),
-        "mapFeatures": env._map_features[:NUM_HOSTS].astype(float).tolist(),
         "brain": {
             "layers": len(network.layers),
             "shapes": [[name, list(t.shape)] for name, t in state.items()],

@@ -2,35 +2,51 @@
 // Text about the defender's side uses only what the defender could see.
 "use strict";
 
-const HOST_NAMES = ["Internet", "Firewall", "Workstation", "Server", "Database"];
-const ROUTE_NAMES = { "0-1-3-4": "Front Door", "0-2-3-4": "Phish", "0-1-2-3-4": "Long March", "0-2-1-3-4": "Double Back" };
-const [, FIREWALL, WORKSTATION, SERVER, DATABASE] = HOST_NAMES.keys();
-
-// How Wraith gets from one machine to the next, with its MITRE ATT&CK technique
-const STEPS = {
-  "0-1": ["breaks in through an unpatched login page", "T1190"],
-  "0-2": ["tricks someone into opening a fake email", "T1566"],
-  "1-2": ["slips from the firewall to a staff computer", "T1021"],
-  "2-1": ["uses staff access to take over the firewall", "T1021"],
-  "1-3": ["logs in to the server with a stolen password", "T1078"],
-  "2-3": ["finds the server password saved on the computer", "T1552"],
-  "3-4": ["copies out the customer records", "T1005"],
+const NAMES = {
+  internet: "Internet", firewall: "Firewall", workstation: "Workstation", website: "Website", mail: "Mail server",
+  server: "App server", files: "File server", backup: "Backup server", database: "Database",
 };
 
-const the = (host) => (host === 0 ? "the internet" : `the ${HOST_NAMES[host].toLowerCase()}`);
+// How Wraith gets onto each kind of machine, with its MITRE ATT&CK technique
+const BREAK_IN = { // From the internet
+  firewall: ["breaks in through an unpatched login page", "T1190"],
+  workstation: ["tricks someone into opening a fake email", "T1566"],
+  website: ["uses a bug in the public website", "T1190"],
+  mail: ["guesses a weak mail password", "T1110"],
+};
+const MOVE_ON = { // From another machine inside
+  firewall: ["uses staff access to take over the firewall", "T1021"],
+  workstation: ["slips onto a staff computer", "T1021"],
+  website: ["takes over the website from inside", "T1021"],
+  mail: ["gets into the mail server and reads old emails", "T1114"],
+  server: ["logs in to the app server with a stolen password", "T1078"],
+  files: ["opens the file server through a shared folder", "T1021"],
+  backup: ["signs in to the backup server with a saved password", "T1552"],
+  database: ["copies out the customer records", "T1005"],
+};
+
+// The map being shown. Everything below talks about its machines.
+let MAP = null;
+const showMap = (map) => { MAP = map; };
+
+const nameOf = (host) => NAMES[MAP.hosts[host].kind];
+const the = (host) => (host === 0 ? "the internet" : `the ${nameOf(host).toLowerCase()}`);
+/** Machines Wraith can reach from the internet, and machines next to the database. */
+const doors = () => MAP.adjacency[0];
+const gates = () => MAP.adjacency[MAP.adjacency.length - 1];
+const stepText = (from, to) => (from === 0 ? BREAK_IN : MOVE_ON)[MAP.hosts[to].kind];
 const capital = (text) => text[0].toUpperCase() + text.slice(1);
 const times = (count) => (count === 1 ? "once" : count === 2 ? "twice" : `${count} times`);
 const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
-const listed = (items) =>
-  (items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`);
+const listed = (items, last = "and") =>
+  (items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} ${last} ${items[items.length - 1]}`);
 
-const attackName = ({ route, tricks }) =>
-  [...tricks.map((trick) => TRICK_TEXT[trick].word), ROUTE_NAMES[route.join("-")]].join(" ");
-const attackLevel = ({ tricks }) => 1 + tricks.length;
-const routeText = (route) => route.map((host) => HOST_NAMES[host]).join(" \u2192 ");
+const attackName = (tricks) => `${tricks.map((trick) => TRICK_TEXT[trick].word).join(" ") || "Plain"} attack`;
+const attackLevel = (tricks) => 1 + tricks.length;
+const routeText = (route) => route.slice(1, -1).map(nameOf).join(" \u2192 ");
 
 /** Steps left on the shortest way to the database. */
-const stepsLeft = (host) => [3, 2, 2, 1, 0][host];
+const stepsLeft = (host) => Math.round(MAP.mapFeatures[host][3] * 10);
 const distance = (host) => `${plural(stepsLeft(host), "step")} from the database`;
 
 /**
@@ -57,7 +73,7 @@ function eventText(event, game, reveal, you) {
       RESTORE: `${who} start${s} restoring ${on} from a backup.`,
     }[event.name]];
     case "moved": {
-      const [how] = STEPS[`${event.from}-${event.to}`];
+      const [how] = stepText(event.from, event.to);
       if (event.to === game.crown) return ["wraith", `Wraith ${how}. The database is lost.`];
       return reveal ? ["wraith", `Wraith ${how}. It's now ${distance(event.to)}.`] : null;
     }
@@ -83,7 +99,7 @@ function gatherClues(clues, game, events) {
       clues.set("backdoor", `It was thrown off ${the(host)} and came straight back.`);
     }
     // Others need at least two turns for every step
-    if (justFound && game.turn < 2 * (3 - stepsLeft(host))) {
+    if (justFound && game.turn < 2 * (stepsLeft(game.entry) - stepsLeft(host))) {
       clues.set("fast", `It was already on ${the(host)} by turn ${game.turn}.`);
     }
     // Wraith can't leave a machine that was cut off, unless it plans a new way in.
@@ -114,7 +130,10 @@ function knownFacts(game, host) {
   if (game.availability[host] === ISOLATED) facts.push("it's cut off");
   if (game.decoyShown[host]) facts.push("a decoy is ready here");
   if (game.monitored[host]) facts.push("it's being monitored");
-  if (facts.length === 0) facts.push(host === SERVER ? "every path to the database goes through here" : "nothing is guarding it yet");
+  if (facts.length === 0) facts.push("nothing is guarding it yet");
+  if (gates().includes(host)) {
+    facts.unshift(gates().length === 1 ? "every path to the database goes through here" : "it's next to the database");
+  }
   return `${capital(listed(facts))}.`;
 }
 
@@ -145,16 +164,17 @@ function tip(game, suspected) {
     const place = the(suspected);
     if (game.availability[suspected] === ISOLATED) return `Wraith is held on ${place}. Restore cleans it in 5 turns, or just keep watch.`;
     if (game.availability[suspected] === RESTORING) return `${capital(place)} is being cleaned, but Wraith can still move on. Guard the next machine.`;
-    if (suspected === SERVER) return "Wraith is next to the database! Isolate the Server now.";
+    if (gates().includes(suspected)) return `Wraith is next to the database! Isolate ${place} now.`;
     if (memory.misses >= 2) return `Kill isn't working on ${place}. Isolate it instead.`;
     if (memory.found >= 3) return `Wraith keeps coming back to ${place}. Isolate it instead of killing again.`;
     return `Wraith is on ${place}. Kill throws it back 7 times in 10. Isolate holds it, but costs points.`;
   }
   const guarded = (host) => game.decoyShown[host] || game.monitored[host] || game.availability[host] !== ONLINE;
-  const open = [FIREWALL, WORKSTATION].filter((host) => !guarded(host));
-  if (open.length === 2) return "Wraith gets in through the Firewall or the Workstation. Start by putting a Decoy on one.";
-  if (open.length === 1) return `Nothing is guarding ${the(open[0])}. Put a Decoy or Monitor on it.`;
-  if (!guarded(SERVER)) return "Some attacks ignore decoys. Monitor the Server as a last line of defence.";
+  const open = doors().filter((host) => !guarded(host));
+  if (open.length === doors().length) return `Wraith gets in through ${listed(open.map(the), "or")}. Start by putting a Decoy on one.`;
+  if (open.length > 0) return `Nothing is guarding ${listed(open.map(the), "or")}. Put a Decoy or Monitor there.`;
+  const gate = gates().find((host) => !guarded(host));
+  if (gate) return `Some attacks ignore decoys. Monitor ${the(gate)}: it's next to the database.`;
   return "You're well covered. Wait, or Scan a machine you're unsure about.";
 }
 

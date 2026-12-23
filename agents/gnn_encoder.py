@@ -24,8 +24,6 @@ from env.graph_observation import (
     NUM_ACTION_TYPES,
 )
 
-MAX_ROUTES = 4  # Attack routes the decoder can tell apart
-
 
 class MessagePassing(nn.Module):
     """One round of neighbours telling each other what they know."""
@@ -60,8 +58,11 @@ class GNNActorCritic(nn.Module):
         self.noop = nn.Sequential(nn.Linear(2 * hidden_dim, hidden_dim), nn.ReLU(), nn.Linear(hidden_dim, 1))
         self.value = nn.Sequential(nn.Linear(2 * hidden_dim, hidden_dim), nn.ReLU(), nn.Linear(hidden_dim, 1))
         if decode:
-            self.decoder = nn.Sequential(
-                nn.Linear(2 * hidden_dim, hidden_dim), nn.ReLU(), nn.Linear(hidden_dim, len(TRICKS) + MAX_ROUTES)
+            self.guess_tricks = nn.Sequential(
+                nn.Linear(2 * hidden_dim, hidden_dim), nn.ReLU(), nn.Linear(hidden_dim, len(TRICKS))
+            )
+            self.guess_route = nn.Sequential(
+                nn.Linear(3 * hidden_dim, hidden_dim), nn.ReLU(), nn.Linear(hidden_dim, 1)
             )
         # Start close to a uniform policy, so early exploration is even
         for head in (self.host_actions, self.noop):
@@ -95,17 +96,21 @@ class GNNActorCritic(nn.Module):
         strongest = hosts.masked_fill(present == 0, -1e8).amax(dim=1)
         return hosts, torch.cat([average, strongest], dim=-1)
 
-    def decode_logits(self, summary: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """Guess the attack: logits for each trick (independent) and each route (pick one)."""
-        logits = self.decoder(summary)
-        return logits[:, : len(TRICKS)], logits[:, len(TRICKS) :]
+    def decode_logits(self, hosts: torch.Tensor, summary: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """Guess the attack: a logit per trick, and one per host for being on Red's route.
+
+        Asking about hosts instead of numbered routes works on a map of any size.
+        """
+        beside = summary.unsqueeze(1).expand(-1, MAX_HOSTS, -1)
+        return self.guess_tricks(summary), self.guess_route(torch.cat([hosts, beside], dim=-1)).squeeze(-1)
 
     def decode_loss(self, obs: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
         """How wrong the guesses are, given labels from ``GraphObservation.attack_label``."""
-        tricks, routes = self.decode_logits(self.encode(obs)[1])
-        return F.binary_cross_entropy_with_logits(tricks, labels[:, :-1]) + F.cross_entropy(
-            routes, labels[:, -1].long()
-        )
+        tricks, on_route = self.decode_logits(*self.encode(obs))
+        present = obs[:, BASE_SIZE - 1 - MAX_HOSTS : BASE_SIZE - 1]
+        return F.binary_cross_entropy_with_logits(
+            tricks, labels[:, : len(TRICKS)]
+        ) + F.binary_cross_entropy_with_logits(on_route, labels[:, len(TRICKS) :], present, reduction="sum") / present.sum()
 
     def forward(
         self, obs: torch.Tensor, action_mask: torch.Tensor | None = None
@@ -119,3 +124,9 @@ class GNNActorCritic(nn.Module):
         if action_mask is not None:
             logits = logits.masked_fill(~action_mask, -1e8)
         return logits, self.value(summary)
+
+
+def likely_route(on_route: torch.Tensor, routes: list[list[int]]) -> int:
+    """Return the index of the route that best fits one host-by-host guess (logits)."""
+    # Every route shares the hosts it leaves out, so summing the logits it uses is enough
+    return max(range(len(routes)), key=lambda i: float(on_route[routes[i]].sum()))

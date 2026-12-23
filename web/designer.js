@@ -22,7 +22,7 @@ const TRICK_TEXT = {
   },
   rerouting: {
     word: "Shifting", does: "finds a way around isolation", how: "When a machine is cut off, it plans another path.",
-    clue: "You isolate one machine and it turns up on another.", beat: "Isolate the Server: every path needs it.",
+    clue: "You isolate one machine and it turns up on another.", beat: "Kill it instead: it only changes path when it's blocked.",
   },
   backdoor: {
     word: "Backdoor", does: "comes straight back after Kill", how: "It leaves a hidden way in for when it's thrown out.",
@@ -40,61 +40,49 @@ const TRICK_TEXT = {
 const REHEARSALS = 4; // Practice shifts against Argus per idea
 const IDEAS = 6; // Ideas Wraith tries out before choosing
 
-/** Every path from `from` to `to` that repeats no machine, shortest first. */
-function findRoutes(adjacency, from, to) {
-  const routes = [];
-  const walk = (path) => {
-    const here = path[path.length - 1];
-    if (here === to) routes.push(path);
-    else for (const next of adjacency[here]) if (!path.includes(next)) walk([...path, next]);
-  };
-  walk([from]);
-  return routes.sort((a, b) => a.length - b.length || a.join().localeCompare(b.join()));
-}
-
 const isPossible = (tricks) => !IMPOSSIBLE.some(([a, b]) => tricks.includes(a) && tricks.includes(b));
 
-/** Every attack these routes allow. */
-function designAttacks(routes) {
+/** Every set of tricks that works together. */
+function trickSets() {
   let sets = [[]];
   let latest = sets;
   for (let size = 1; size <= MAX_TRICKS; size++) {
     latest = latest.flatMap((set) => TRICKS.slice(TRICKS.indexOf(set[set.length - 1]) + 1).map((t) => [...set, t]));
     sets = [...sets, ...latest];
   }
-  sets = sets.filter(isPossible);
-  return routes.flatMap((route) => sets.map((tricks) => ({ route, tricks })));
+  return sets.filter(isPossible);
 }
 
-const attackKey = ({ route, tricks }) => `${route.join("-")}:${tricks.join("+")}`;
+const tricksKey = (tricks) => tricks.join("+");
 
-/** Is `b` one change away from `a`: another route, or one trick added, dropped or swapped? */
+/** Is `b` one change away from `a`: one trick added, dropped or swapped? */
 function isVariation(a, b) {
-  const sameRoute = a.route.join() === b.route.join();
-  const added = b.tricks.filter((t) => !a.tricks.includes(t)).length;
-  const dropped = a.tricks.filter((t) => !b.tricks.includes(t)).length;
-  return sameRoute ? added + dropped > 0 && added <= 1 && dropped <= 1 : added + dropped === 0;
+  const added = b.filter((t) => !a.includes(t)).length;
+  const dropped = a.filter((t) => !b.includes(t)).length;
+  return added + dropped > 0 && added <= 1 && dropped <= 1;
 }
 
 /**
- * Invent an attack that is not in the library yet.
- * @param library   attacks seen so far, each {attack, stolen, tries}
+ * Invent a set of tricks that is not in the library yet, and a path to use it on.
+ * @param library   attacks seen so far, each {tricks, stolen, tries}
+ * @param routes    paths on the map Wraith is about to attack
  * @param rehearse  (attack, practice number) => finished Game, defended by Argus
  * @returns {attack, parent}, or null when every design has been used
  */
 function inventAttack(library, routes, rehearse, random = Math.random) {
-  const used = new Set(library.map(({ attack }) => attackKey(attack)));
-  const unused = designAttacks(routes).filter((attack) => !used.has(attackKey(attack)));
+  const used = new Set(library.map(({ tricks }) => tricksKey(tricks)));
+  const unused = trickSets().filter((tricks) => !used.has(tricksKey(tricks)));
   const bySuccess = library
     .map((entry) => ({ ...entry, success: (entry.stolen + 0.5) / (entry.tries + 1), luck: random() }))
     .sort((a, b) => b.success - a.success || b.luck - a.luck);
-  for (const { attack: parent } of bySuccess) {
+  for (const { tricks: parent } of bySuccess) {
     const ideas = unused
-      .filter((attack) => isVariation(parent, attack))
-      .map((attack) => ({ attack, luck: random() }))
+      .filter((tricks) => isVariation(parent, tricks))
+      .map((tricks) => ({ tricks, luck: random() }))
       .sort((a, b) => a.luck - b.luck)
       .slice(0, IDEAS)
-      .map(({ attack }) => {
+      .map(({ tricks }) => {
+        const attack = { route: routes[Math.floor(random() * routes.length)], tricks };
         const games = Array.from({ length: REHEARSALS }, (_, i) => rehearse(attack, i));
         return { attack, parent, defended: games.reduce((sum, game) => sum + game.score, 0) };
       });
@@ -103,4 +91,4 @@ function inventAttack(library, routes, rehearse, random = Math.random) {
   return null;
 }
 
-if (typeof module !== "undefined") module.exports = { TRICKS, attackKey, designAttacks, findRoutes, inventAttack, isVariation };
+if (typeof module !== "undefined") module.exports = { TRICKS, inventAttack, isVariation, trickSets };

@@ -7,6 +7,9 @@ const ONLINE = 0;
 const ISOLATED = 1;
 const RESTORING = 2;
 
+/** The game data for one map: `data.hosts`, `data.adjacency` and so on are that map's. */
+const onMap = (data, map) => ({ ...data, ...map });
+
 /** A small seeded random generator (mulberry32), so a shift number replays the same attack. */
 function seededRandom(seed) {
   let state = seed >>> 0;
@@ -72,7 +75,7 @@ class Evidence {
 
 class Game {
   /**
-   * @param data    exported by scripts/export_web_data.py: hosts, routes, reward, chances
+   * @param data    onMap(...): hosts, adjacency, routes, reward, chances
    * @param attack  {route, tricks}, see designer.js
    * @param dice    {wait(), roll()}
    */
@@ -364,5 +367,5 @@ class Game {
 }
 
 if (typeof module !== "undefined") {
-  module.exports = { ACTIONS, Evidence, ISOLATED, ONLINE, RESTORING, Game, diceForShift, seededRandom };
+  module.exports = { ACTIONS, Evidence, ISOLATED, ONLINE, RESTORING, Game, diceForShift, onMap, seededRandom };
 }

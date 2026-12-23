@@ -18,6 +18,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from agents.gnn_encoder import likely_route
 from agents.ppo_agent import (
     PPOAgent,
     PPOConfig,
@@ -65,8 +66,10 @@ def decoder_accuracy(agent: PPOAgent, env, episodes: int) -> dict[str, float]:
             done = terminated or truncated
         network, label = agent.actor_critic.backbone, env.attack_label()
         with torch.no_grad():
-            tricks, routes = network.decode_logits(network.encode(torch.tensor(obs)[None])[1])
-        right.append([*((tricks[0].numpy() > 0) == label[:-1]), int(routes.argmax()) == label[-1]])
+            tricks, on_route = network.decode_logits(*network.encode(torch.tensor(obs)[None]))
+        routes = env.unwrapped.attack_routes
+        actual = routes.index(list(env.unwrapped.current_attack.route))
+        right.append([*((tricks[0].numpy() > 0) == label[: len(TRICKS)]), likely_route(on_route[0], routes) == actual])
     return dict(zip([*TRICKS, "route"], np.mean(right, axis=0).tolist()))
 
 
