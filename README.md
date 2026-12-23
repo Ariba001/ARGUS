@@ -70,6 +70,7 @@ The defender wins by surviving until the time limit. It loses if the crown jewel
 ARGUS/
 ├── agents/
 │   ├── ppo_agent.py          # PPO agent, rollout buffer, baselines
+│   ├── imitation.py          # Warm start by copying a hand-written defender
 │   ├── gnn_encoder.py        # GATv2 graph encoder
 │   ├── train_ppo.py          # Training loop
 │   ├── train_curriculum.py   # Phased curriculum training
@@ -287,9 +288,11 @@ A playable browser version lives in `web/`. It is plain HTML, CSS and JavaScript
 
 | Agent | Fixed attacker: reward | Survival | Varying attacker: reward | Survival |
 |-------|------------------------|----------|--------------------------|----------|
-| PPO (MLP), mean of 5 seeds | 2095 ± 96 | 0.95 | 1374 ± 160 | 0.93 |
-| PPO (MLP), best / worst seed | 2157 / 1907 | 0.98 / 0.85 | 1515 / 1069 | 1.00 / 0.65 |
-| Honeyfile + isolate (reacts) | 2002 | 0.98 | 2074 | 0.99 |
+| **PPO + demonstrations + progress observations** | 2017 ± 12 | 0.98 | **2103 ± 7** | 0.99 |
+| PPO + demonstrations | - | - | 2074 ± 0 | 0.99 |
+| PPO + progress observations | - | - | 1555 ± 21 | 1.00 |
+| PPO from scratch (minibatch 64) | **2095 ± 96** | 0.95 | 1374 ± 160 | 0.93 |
+| Honeyfile + isolate (the teacher) | 2002 | 0.98 | 2074 | 0.99 |
 | Isolate workstation on step 1 | 1766 | 1.00 | 1101 | 0.65 |
 | Isolate firewall on step 1 | 1466 | 1.00 | 894 | 0.68 |
 | Isolate server on step 1 | 1316 | 1.00 | 1316 | 1.00 |
@@ -297,9 +300,14 @@ A playable browser version lives in `web/`. It is plain HTML, CSS and JavaScript
 | Random | 410 | 0.40 | 286 | 0.34 |
 | Do-Nothing | 299 | 0.00 | 282 | 0.00 |
 
-> **PPO does not yet react to the varying attacker.** Four of five seeds isolate the still-clean server early whatever route Red takes, plus honeyfiles for detection rewards. That slightly beats the best fixed rule but stays well below the hand-written defender that reacts.
+> **What this shows.** From scratch, PPO settles on isolating the still-clean server early. After copying 500 episodes of the honeyfile defender, it isolates the host Red is actually on. It did not discover that strategy by itself. Its small lead over the teacher comes with the same survival rate, so it reflects extra reward (mainly detections after Red is contained), not a safer defence.
 
-Reproduce with `python run_retrain_ppo.py --steps 100000 --seeds 1 2 3 4 5 --eval-episodes 300 --attacker varying` (or `scripted`).
+Reproduce the best row with:
+
+```bash
+python run_retrain_ppo.py --steps 100000 --seeds 1 2 3 4 5 --eval-episodes 300 \
+    --attacker varying --observe-progress --demo-episodes 500
+```
 
 Report the **seed**, **number of training steps** and **evaluation episodes** with every result.
 

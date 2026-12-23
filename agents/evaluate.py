@@ -25,6 +25,11 @@ from env.network import NetworkDefenceEnv
 from env.flexible_network import FlexibleNetworkDefenceEnv, TopologyConfig
 
 
+def num_hosts_in(env: NetworkDefenceEnv) -> int:
+    """Number of hosts: the action space is NOOP plus 6 actions per host."""
+    return (int(env.action_space.n) - 1) // 6
+
+
 def load_agent(checkpoint_path: Path, device: str = "auto", obs_dim: int = 20, action_dim: int = 31) -> PPOAgent:
     """Load agent from checkpoint."""
     if device == "auto":
@@ -75,12 +80,12 @@ def detailed_evaluation(
 
             compromised = info.get("compromised", np.zeros(env.action_space.n))
             # Crown jewel is the last host
-            crown_jewel_idx = (env.observation_space.shape[0] // 4) - 1
+            crown_jewel_idx = num_hosts_in(env) - 1
             if compromised[crown_jewel_idx] == 1:
                 db_compromised = True
 
             if first_detection is None:
-                num_hosts = env.observation_space.shape[0] // 4
+                num_hosts = num_hosts_in(env)
                 for i in range(num_hosts):
                     alert_level = obs[4 * i + 2]
                     if alert_level > 0:
@@ -89,7 +94,7 @@ def detailed_evaluation(
 
             if first_containment is None:
                 isolated = info.get("isolated", np.zeros(env.action_space.n))
-                num_hosts = env.observation_space.shape[0] // 4
+                num_hosts = num_hosts_in(env)
                 for i in range(num_hosts):
                     if isolated[i] == 1 and compromised[i] == 1:
                         first_containment = step
@@ -109,7 +114,7 @@ def detailed_evaluation(
 
         availability = info.get("availability", np.zeros(env.action_space.n))
         online_count = np.sum(availability == 0)
-        num_hosts = env.observation_space.shape[0] // 4
+        num_hosts = num_hosts_in(env)
         availability_scores.append(online_count / float(num_hosts))
 
         episode_data.append({
@@ -182,10 +187,14 @@ def main() -> None:
         print(f"Checkpoint not found: {checkpoint_path}")
         sys.exit(1)
 
+    # The environment must show the agent the same observation it was trained on
+    saved_config = torch.load(checkpoint_path, map_location="cpu", weights_only=False)["config"]
+    observe_progress = getattr(saved_config, "observe_progress", False)
+
     # Create environment - support different topologies
     if args.topology == "original" or args.topology == "5-host":
-        env = make_env(PPOConfig(max_episode_steps=args.max_episode_steps, attacker=args.attacker), seed=args.seed)
-        obs_dim = 20
+        env = make_env(PPOConfig(max_episode_steps=args.max_episode_steps, attacker=args.attacker, observe_progress=observe_progress), seed=args.seed)
+        obs_dim = env.observation_space.shape[0]
         action_dim = 31
     elif args.topology == "enterprise" or args.topology == "7-host":
         env = FlexibleNetworkDefenceEnv(topology="enterprise", max_steps=args.max_episode_steps, blue_seed=args.seed, red_seed=args.seed + 1, graph_seed=0)
@@ -197,8 +206,8 @@ def main() -> None:
         action_dim = env.action_space.n
     else:
         # Default to original
-        env = make_env(PPOConfig(max_episode_steps=args.max_episode_steps, attacker=args.attacker), seed=args.seed)
-        obs_dim = 20
+        env = make_env(PPOConfig(max_episode_steps=args.max_episode_steps, attacker=args.attacker, observe_progress=observe_progress), seed=args.seed)
+        obs_dim = env.observation_space.shape[0]
         action_dim = 31
 
     # Load agent with correct dimensions
@@ -235,7 +244,7 @@ def main() -> None:
 
     # Action distribution
     print("\n--- Action Distribution (PPO) ---")
-    num_hosts = env.observation_space.shape[0] // 4
+    num_hosts = num_hosts_in(env)
     action_type_names = ["MONITOR", "DEEP_SCAN", "HONEYFILE", "KILL_PROC", "ISOLATE", "RESTORE"]
     total_actions = sum(ppo_results["action_distribution"].values())
     for action_idx_str, count in sorted(ppo_results["action_distribution"].items()):

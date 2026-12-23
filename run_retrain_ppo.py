@@ -33,6 +33,9 @@ def train_one(seed: int, args: argparse.Namespace) -> dict[str, float]:
         learning_rate=3e-4,
         clip_epsilon=0.2,
         entropy_coef=0.01,
+        minibatch_size=256,
+        demo_episodes=args.demo_episodes,
+        observe_progress=args.observe_progress,
         gamma=0.99,
         gae_lambda=0.95,
         device=args.device,
@@ -66,6 +69,10 @@ def main() -> None:
     parser.add_argument("--seeds", type=int, nargs="+", default=[42], help="Training seeds")
     parser.add_argument("--eval-episodes", type=int, default=100, help="Final evaluation episodes")
     parser.add_argument("--attacker", choices=["scripted", "varying"], default="scripted")
+    parser.add_argument("--demo-episodes", type=int, default=0,
+                        help="Copy the honeyfile defender for this many episodes before PPO")
+    parser.add_argument("--observe-progress", action="store_true",
+                        help="Also observe elapsed time and monitored hosts")
     parser.add_argument("--device", default="cpu", choices=["auto", "cpu", "cuda"])
     parser.add_argument("--output_dir", type=str, default="logs/retrain", help="Output directory")
     args = parser.parse_args()
@@ -94,6 +101,8 @@ def main() -> None:
     summary = {
         "steps": args.steps,
         "attacker": args.attacker,
+        "demo_episodes": args.demo_episodes,
+        "observe_progress": args.observe_progress,
         "eval_episodes": args.eval_episodes,
         "eval_seed": FINAL_EVAL_SEED,
         "ppo": ppo,

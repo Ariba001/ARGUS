@@ -16,7 +16,9 @@ import torch
 # Add project root to path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from agents.imitation import imitate
 from agents.ppo_agent import (
+    HoneyfileDefender,
     PPOAgent,
     PPOConfig,
     evaluate_agent,
@@ -32,6 +34,8 @@ from env.flexible_network import FlexibleNetworkDefenceEnv, TopologyConfig
 
 # Training episodes use seeds from here up; evaluation uses small seeds.
 TRAIN_SEED_OFFSET = 1_000_000
+# Demonstrations use their own range, apart from training and evaluation.
+DEMO_SEED_OFFSET = 1_000_000_000
 
 
 def setup_logging(log_dir: Path) -> dict[str, Any]:
@@ -70,6 +74,9 @@ def save_config(log_dir: Path, config: PPOConfig, args: argparse.Namespace) -> N
             "clip_epsilon": config.clip_epsilon,
             "value_loss_coef": config.value_loss_coef,
             "entropy_coef": config.entropy_coef,
+            "attacker": config.attacker,
+            "observe_progress": config.observe_progress,
+            "demo_episodes": config.demo_episodes,
             "max_grad_norm": config.max_grad_norm,
             "reward_scale": config.reward_scale,
             "num_steps": config.num_steps,
@@ -101,7 +108,7 @@ def train(config: PPOConfig, args: argparse.Namespace) -> PPOAgent:
     # Create environment - support different topologies
     if args.topology == "original" or args.topology == "5-host":
         env = make_env(config, seed=config.seed)
-        obs_dim = 20  # 5 hosts * 4 features
+        obs_dim = env.observation_space.shape[0]
         action_dim = 31  # NOOP + 6 actions * 5 hosts
     elif args.topology == "enterprise" or args.topology == "7-host":
         env = FlexibleNetworkDefenceEnv(topology="enterprise", max_steps=config.max_episode_steps, blue_seed=config.seed, red_seed=config.seed + 1, graph_seed=0)
@@ -114,7 +121,7 @@ def train(config: PPOConfig, args: argparse.Namespace) -> PPOAgent:
     else:
         # Default to original
         env = make_env(config, seed=config.seed)
-        obs_dim = 20
+        obs_dim = env.observation_space.shape[0]
         action_dim = 31
 
     # Create agent
@@ -123,6 +130,16 @@ def train(config: PPOConfig, args: argparse.Namespace) -> PPOAgent:
         action_dim=action_dim,
         config=config,
     )
+
+    if config.demo_episodes > 0:
+        agreement = imitate(
+            agent,
+            env,
+            HoneyfileDefender(),
+            config.demo_episodes,
+            seed=DEMO_SEED_OFFSET + TRAIN_SEED_OFFSET * config.seed,
+        )
+        print(f"Imitated teacher: picks its action on {agreement:.1%} of demonstration steps")
 
     # Print info
     print(f"Device: {agent.device}")

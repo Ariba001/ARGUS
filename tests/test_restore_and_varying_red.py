@@ -99,3 +99,17 @@ def test_unseeded_resets_differ() -> None:
     env = NetworkDefenceEnv(attacker="varying")
     env.reset(seed=0)
     assert len({_red_positions(env, None) for _ in range(20)}) > 1
+
+
+def test_progress_observation_only_appends() -> None:
+    plain = NetworkDefenceEnv()
+    extended = NetworkDefenceEnv(observe_progress=True)
+    plain.reset(seed=0)
+    extended.reset(seed=0)
+    for action in (1 + FIREWALL, NOOP, NOOP):  # MONITOR(FIREWALL), then wait
+        before, *_ = plain.step(action)
+        after, *_ = extended.step(action)
+        np.testing.assert_array_equal(after[:20], before)
+    np.testing.assert_array_equal(after[20:25], [0, 1, 0, 0, 0])
+    assert after[25] == pytest.approx(3 / 15)
+    assert extended.observation_space.contains(after)

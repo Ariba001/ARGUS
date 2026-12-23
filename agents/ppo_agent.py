@@ -68,6 +68,8 @@ class PPOConfig:
     # Environment
     max_episode_steps: int = 15
     attacker: str = "scripted"  # "scripted" (fixed path) or "varying"
+    observe_progress: bool = False  # Also observe elapsed time and monitored hosts
+    demo_episodes: int = 0  # HoneyfileDefender episodes to copy before PPO; 0 = none
     seed: int = 42
 
     # Device
@@ -663,6 +665,7 @@ def make_env(config: PPOConfig | None = None, seed: int | None = None) -> Networ
         blue_seed=env_seed,
         red_seed=env_seed + 1 if env_seed is not None else None,
         attacker=cfg.attacker,
+        observe_progress=cfg.observe_progress,
     )
 
 

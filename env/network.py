@@ -146,12 +146,14 @@ class NetworkDefenceEnv(gym.Env):
         red_seed: int = 42,
         blue_seed: int = 42,
         attacker: str = "scripted",
+        observe_progress: bool = False,
     ) -> None:
         super().__init__()
 
         if attacker not in ("scripted", "varying"):
             raise ValueError(f"Unknown attacker: {attacker}")
         self.attacker = attacker
+        self.observe_progress = observe_progress
 
         self.max_steps: int = max_steps
         self.use_scripted_red = use_scripted_red
@@ -171,8 +173,8 @@ class NetworkDefenceEnv(gym.Env):
         self.observation_space = spaces.Box(
             low=0,
             high=3,
-            shape=(NUM_HOSTS * 4,),
-            dtype=np.int32,
+            shape=(NUM_HOSTS * 5 + 1 if observe_progress else NUM_HOSTS * 4,),
+            dtype=np.float32 if observe_progress else np.int32,
         )
         self.action_space = spaces.Discrete(1 + NUM_BLUE_ACTIONS * NUM_HOSTS)
 
@@ -632,6 +634,9 @@ class NetworkDefenceEnv(gym.Env):
 
         Observation per host (4 values):
         [compromise_state, availability, alert_level, honeyfile_deployed]
+
+        With ``observe_progress``, these are followed by one monitoring flag per
+        host and the fraction of the episode that has passed.
         """
         obs = np.empty(NUM_HOSTS * 4, dtype=np.int32)
         for i in range(NUM_HOSTS):
@@ -666,6 +671,11 @@ class NetworkDefenceEnv(gym.Env):
             obs[4 * i + 1] = avail_val
             obs[4 * i + 2] = alert_val
             obs[4 * i + 3] = honey_val
+
+        if self.observe_progress:
+            monitored = [host in self._blue.monitoring_hosts for host in range(NUM_HOSTS)]
+            progress = self._step_count / self.max_steps
+            return np.array([*obs, *monitored, progress], dtype=np.float32)
         return obs
 
     def _get_info(self) -> dict[str, Any]:
