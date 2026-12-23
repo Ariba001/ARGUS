@@ -93,7 +93,7 @@ class RewardConfig:
     action_cost_noop: float = -0.1
 
     # Terminal Rewards
-    terminal_db_compromise: float = -500.0
+    terminal_db_compromise: float = -10000.0
     terminal_survive_bonus: float = 100.0
     terminal_early_containment_bonus: float = 50.0
 
@@ -201,7 +201,7 @@ def load_reward_config(config_path: str | Path | None = None) -> RewardConfig:
 
     # Terminal Rewards
     tr = yaml_config.get("terminal_rewards", {})
-    config.terminal_db_compromise = tr.get("db_compromise", -500.0)
+    config.terminal_db_compromise = tr.get("db_compromise", -10000.0)
     config.terminal_survive_bonus = tr.get("survive_bonus", 100.0)
     config.terminal_early_containment_bonus = tr.get("early_containment_bonus", 50.0)
 

@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 
 from env.blue_actions import BlueActionType
+from env.game_maps import CLASSIC, CRITICALITY, map_collection
 from env.network import (
     DB,
     FIREWALL,
@@ -26,6 +27,7 @@ from env.reward import (
     MultiObjectiveReward,
     RewardConfig,
     compute_reward_legacy,
+    load_reward_config,
 )
 
 
@@ -186,16 +188,9 @@ class TestActionAvoidance:
             total_reward += reward
             done = terminated or truncated
 
-        # With new reward system, network availability rewards (150/step) outweigh
-        # terminal penalty (-500) + action costs, resulting in positive total reward
-        # 8 steps * 150 = 1200 availability
-        # -0.8 action costs
-        # -400 critical asset compromise
-        # -500 terminal penalty
-        # Total = 299.2 (positive despite DB compromise due to high availability rewards)
-        assert total_reward > 0, (
-            f"All-NOOP episode should have positive reward due to availability rewards, got {total_reward}"
-        )
+        # Eight steps earn at most 1200 for availability. Losing must cost far more, or an
+        # agent learns that letting Red win still pays.
+        assert total_reward < -5000, f"Losing the DB must never end in profit, got {total_reward}"
 
     def test_noop_action_cost_accumulates(self) -> None:
         """Verify NOOP action cost (-0.1) per step."""
@@ -363,7 +358,7 @@ class TestCriticalAssetNeglect:
             if terminated or truncated:
                 break
 
-        # DB compromised → terminal_db_compromise = -500
+        # DB compromised → terminal_db_compromise penalty
         # Plus critical_asset_compromise penalties for DB (crit=5) being compromised
         # Total should be very negative
         assert info.get("compromised", [0]*5)[DB] == 1, "DB should be compromised"
@@ -758,16 +753,16 @@ class TestTerminalRewards:
         assert terminated, "Episode should terminate with DB compromise"
         assert info.get("compromised", [0]*5)[DB] == 1, "DB should be compromised"
 
-        # With new reward system, network availability rewards (150/step) outweigh
-        # terminal penalty (-500), resulting in positive total reward
-        # 8 steps * 150 = 1200 availability
-        # -0.8 action costs
-        # -400 critical asset compromise
-        # -500 terminal penalty
-        # Total = 299.2 (positive despite DB compromise)
-        assert total_reward > 0, (
-            f"DB compromise episode should yield positive reward due to availability rewards, got {total_reward}"
-        )
+        # Eight steps earn at most 1200 for availability. Losing must cost far more, or an
+        # agent learns that letting Red win still pays.
+        assert total_reward < -5000, f"Losing the DB must never end in profit, got {total_reward}"
+
+    def test_losing_costs_more_than_a_perfect_shift_earns(self) -> None:
+        """On every game map, no amount of uptime makes up for the lost crown jewel."""
+        config = load_reward_config()
+        for game_map in [CLASSIC, *map_collection()[0], *map_collection()[1]]:
+            uptime = 15 * config.network_availability_weight * sum(CRITICALITY[k] for k in game_map.kinds)
+            assert -config.terminal_db_compromise > 2 * uptime
 
     def test_survival_bonus_when_truncated(self) -> None:
         """Episode truncating (surviving max_steps) gives +100 survival bonus."""
@@ -921,14 +916,9 @@ class TestFullEpisodeScenarios:
             total += reward
             done = terminated or truncated
 
-        # With new reward system, network availability rewards (150/step) outweigh
-        # terminal penalty (-500) + action costs, resulting in positive total reward
-        # 8 steps * 150 = 1200 availability
-        # -0.8 action costs
-        # -400 critical asset compromise
-        # -500 terminal penalty
-        # Total = 299.2 (positive despite DB compromise)
-        assert total > 0, f"No defense should yield positive reward due to availability rewards, got {total}"
+        # Eight steps earn at most 1200 for availability. Losing must cost far more, or an
+        # agent learns that letting Red win still pays.
+        assert total < -5000, f"Losing the DB must never end in profit, got {total}"
 
     def test_late_defense_worse_than_early(self) -> None:
         """Late isolation (after Red passes) should be worse than early isolation."""

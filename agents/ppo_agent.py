@@ -9,7 +9,7 @@ from the Discrete(31) action space while respecting legal action masks.
 from __future__ import annotations
 
 import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable
 
@@ -26,6 +26,7 @@ from env.game_maps import CLASSIC, GameMap, map_collection
 from env.graph_observation import BASE_SIZE, HISTORY_FEATURES, GraphObservation, ManyNetworks
 from env.network import NetworkDefenceEnv
 from env.red_scripted import ATTACK_ROUTES
+from env.reward import load_reward_config
 
 @dataclass
 class PPOConfig:
@@ -54,9 +55,10 @@ class PPOConfig:
     value_loss_coef: float = 0.5
     entropy_coef: float = 0.01
     max_grad_norm: float = 0.5
-    # Rewards are multiplied by this for learning only. Unscaled returns reach the
+    # Rewards are multiplied by this for learning only, so that returns span about 35.
+    # Lower it when the loss penalty in configs/reward.yaml grows. Unscaled returns reach the
     # thousands, and their value loss drowns the policy gradient in the shared network.
-    reward_scale: float = 0.01
+    reward_scale: float = 0.0027
 
     # Training loop
     num_steps: int = 2048  # Steps per rollout
@@ -70,6 +72,8 @@ class PPOConfig:
 
     # Environment
     max_episode_steps: int = 15
+    # Points for losing the crown jewel; None uses configs/reward.yaml
+    loss_reward: float | None = None
     # "scripted" (fixed path), "varying", "designed" (route and tricks), or "new"
     # (designs kept out of training)
     attacker: str = "scripted"
@@ -703,6 +707,8 @@ def make_env(
         "attacker": cfg.attacker,
         "observe_progress": cfg.observe_progress or graph_obs,
     }
+    if cfg.loss_reward is not None:
+        settings["reward_config"] = replace(load_reward_config(), terminal_db_compromise=cfg.loss_reward)
     if isinstance(topology, GameMap):
         env = NetworkDefenceEnv(game_map=topology, **settings)
     elif topology in ("original", "5-host"):

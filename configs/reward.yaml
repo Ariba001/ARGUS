@@ -110,7 +110,9 @@ action_costs:
 # Episode-Level Terminal Rewards
 # -------------------------------------------------------------------- #
 terminal_rewards:
-  db_compromise: -500.0       # Terminal penalty if DB (host 4) compromised
+  # Losing the crown jewel must cost far more than a whole shift can earn (about 3500),
+  # or gambling with it pays. See "The price of losing" in the README.
+  db_compromise: -10000.0     # Terminal penalty if the crown jewel is compromised
   survive_bonus: 100.0        # Bonus for surviving max_steps
   early_containment_bonus: 50.0  # Bonus if Red contained before reaching DB
 

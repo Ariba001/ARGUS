@@ -18,7 +18,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from agents.ppo_agent import PPOAgent, evaluate_agent, make_env, run_baseline_evaluation
+from agents.ppo_agent import PPOAgent, PPOConfig, evaluate_agent, make_env, run_baseline_evaluation
 from agents.train_ppo import train
 from env.game_maps import CLASSIC, map_collection
 from run_attack_study import EVAL_SEED, decoder_accuracy, make_config
@@ -38,7 +38,17 @@ def average(results: list[dict[str, float]]) -> dict[str, float]:
     return {
         "mean_reward": float(np.mean([r["mean_reward"] for r in results])),
         "crown_jewel_survival": float(np.mean([r["crown_jewel_survival"] for r in results])),
+        "network_availability": float(np.mean([r["network_availability"] for r in results])),
     }
+
+
+def study_config(seed: int, loss_reward: float | None) -> PPOConfig:
+    config = make_config("focused", seed)
+    if loss_reward is None:
+        return config
+    # Keep returns, and so the value loss, the same size whatever the penalty: a shift
+    # earns about 3000 at best, and losses reach down to the penalty
+    return replace(config, loss_reward=loss_reward, reward_scale=35 / (3000 - loss_reward))
 
 
 def train_and_test(job: tuple[str, int, argparse.Namespace]) -> dict[str, dict]:
@@ -46,7 +56,7 @@ def train_and_test(job: tuple[str, int, argparse.Namespace]) -> dict[str, dict]:
     torch.set_num_threads(1)
     np.random.seed(seed)
     torch.manual_seed(seed)
-    config = make_config("focused", seed)
+    config = study_config(seed, args.loss_reward)
     log_dir = Path(args.output_dir) / f"{variant.replace(' ', '_')}_seed_{seed}"
     agent: PPOAgent = train(
         config,
@@ -69,13 +79,13 @@ def train_and_test(job: tuple[str, int, argparse.Namespace]) -> dict[str, dict]:
     return scores
 
 
-def test_baselines(name: str, episodes: int) -> dict[str, dict[str, float]]:
+def test_baselines(name: str, episodes: int, loss_reward: float | None) -> dict[str, dict[str, float]]:
     """Score the hand-written defenders on one test set."""
     torch.set_num_threads(1)
     maps, attacker = TEST_SETS[name]
     per_map = [
         run_baseline_evaluation(
-            make_env(replace(make_config("focused", 0), attacker=attacker), 0, game_map),
+            make_env(replace(study_config(0, loss_reward), attacker=attacker), 0, game_map),
             episodes // len(maps),
             EVAL_SEED,
         )
@@ -91,13 +101,14 @@ def main() -> None:
     parser.add_argument("--seeds", type=int, nargs="+", default=[1, 2, 3])
     parser.add_argument("--variants", nargs="+", choices=list(TRAINED_ON), default=list(TRAINED_ON))
     parser.add_argument("--eval-episodes", type=int, default=480, help="Episodes per test set")
+    parser.add_argument("--loss-reward", type=float, help="Points for losing the database, such as -3500")
     parser.add_argument("--output_dir", default="logs/map_study")
     args = parser.parse_args()
 
     jobs = [(variant, seed, args) for variant in args.variants for seed in args.seeds]
     workers = min(len(jobs) + len(TEST_SETS), max(1, (os.cpu_count() or 2) * 5 // 8))
     with ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn")) as pool:
-        baselines = {name: pool.submit(test_baselines, name, args.eval_episodes) for name in TEST_SETS}
+        baselines = {name: pool.submit(test_baselines, name, args.eval_episodes, args.loss_reward) for name in TEST_SETS}
         rows: dict[str, list] = {}
         for (variant, _, _), scores in zip(jobs, pool.map(train_and_test, jobs)):
             rows.setdefault(f"PPO, {variant}", []).append(scores)
@@ -105,14 +116,15 @@ def main() -> None:
     for defender in results["new maps"]:
         rows[defender] = [{name: results[name][defender] for name in TEST_SETS}]
 
-    print("\nSUMMARY: reward (± across training seeds), survival")
+    print("\nSUMMARY: reward (± across training seeds), survival, share of hosts online")
     print(f"{'':<16}" + "".join(f"{name:>24}" for name in TEST_SETS))
     for defender, runs in rows.items():
         cells = []
         for name in TEST_SETS:
             rewards = [run[name]["mean_reward"] for run in runs]
             survival = np.mean([run[name]["crown_jewel_survival"] for run in runs])
-            cells.append(f"{np.mean(rewards):.0f} ± {np.std(rewards):.0f}, {survival:.2f}")
+            online = np.mean([run[name]["network_availability"] for run in runs])
+            cells.append(f"{np.mean(rewards):.0f} ± {np.std(rewards):.0f}, {survival:.2f}, {online:.2f}")
         print(f"{defender:<16}" + "".join(f"{cell:>24}" for cell in cells))
     for name in TEST_SETS:
         found = [run[name]["decoder"] for run in rows.get("PPO, many maps", [])]

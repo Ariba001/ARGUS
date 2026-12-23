@@ -237,6 +237,21 @@ All reward coefficients live in `configs/reward.yaml` and can be tuned without c
 | Action costs | Small cost per action |
 | Terminal | Large penalty for losing, bonus for surviving |
 
+### The price of losing
+
+Losing the database used to cost 500 points, while a shift on a larger map can earn about 3,500 for keeping hosts online. A lost shift could still end in profit, so agents gambled. The same training (`run_map_study.py`, 300,000 steps, 3 seeds) with larger penalties, as survival / share of hosts online at the end:
+
+| Penalty | Original map | New maps | New maps, new attacks |
+|---------|--------------|----------|-----------------------|
+| 500 | 0.94 / 0.77 | 0.87 / 0.85 | 0.73 / 0.82 |
+| 3,500 | 0.96 / 0.73 | 0.90 / 0.82 | 0.76 / 0.79 |
+| **10,000 (used now)** | **0.98** / 0.72 | **0.95** / 0.75 | **0.87** / 0.71 |
+| *Isolate every host next to the database* | 1.00 / 0.82 | 1.00 / 0.68 | 1.00 / 0.66 |
+
+The larger penalty trades some uptime for safety. If uptime matters more to you, use a smaller one: `--loss-reward` tries a value without editing the file. When you change it in `configs/reward.yaml`, adjust `reward_scale` in `PPOConfig` too.
+
+**Rewards in the Results section below were measured with the old penalty of 500.** Survival can be compared across both; rewards cannot.
+
 > **Design lesson:** the agent maximises what the reward says, not what you meant. Always test reward functions with simple hand-written strategies (do nothing, lose fast, spam one action, sensible defence) before training.
 
 ---
@@ -311,7 +326,7 @@ Wraith also invents attacks. It changes one trick of whatever has worked before,
 After changing a rule, a reward or the AI, regenerate the data and run the tests:
 
 ```bash
-python scripts/export_web_data.py --checkpoint logs/map_study/many_maps_seed_1/checkpoints/ppo_final.pt
+python scripts/export_web_data.py --checkpoint logs/reward_study_10000/many_maps_seed_3/checkpoints/ppo_final.pt
 python -m pytest tests/test_web_game.py
 ```
 
@@ -379,7 +394,7 @@ Three pairs are not allowed because they make no sense or could not be detected 
 
 Reproduce with `python run_attack_study.py --steps 150000 --output_dir logs/attack_study2`.
 
-### New maps and designed attacks together (the agent in the game)
+### New maps and designed attacks together
 
 `env/game_maps.py` builds small office networks. One GNN trained on 200 of them plus the original network; 60 more were kept out of training. 300,000 steps, 3 seeds, 480 evaluation episodes per column. Each cell shows reward, then survival.
 
@@ -394,11 +409,11 @@ Reproduce with `python run_attack_study.py --steps 150000 --output_dir logs/atta
 
 > **What this shows.** Training on many maps costs a little on the original one and gains on maps it has never seen, most of all when the attack is new as well. The many-maps agent does as well on new maps as on its training maps, so it learned to read a network instead of memorising some.
 >
-> **The agent in the game** is seed 1, chosen on separate episodes of training maps and trained attacks. It scores 2543 with 0.87 survival on new maps, and 2118 with 0.75 when the attacks are new too. On the 60 game maps it stops 100% of level 1 attacks (no tricks), 95% of level 2, 89% of level 3 and 80% of level 4.
+> **The agent in the game** was trained the same way with the penalty of 10,000 (see "The price of losing"). It is seed 3, chosen on separate episodes of training maps and trained attacks. It saves the database in 0.97 of episodes on new maps, and 0.92 when the attacks are new too, with 0.74 and 0.69 of hosts online at the end. On the 60 game maps it stops 100% of level 1 attacks (no tricks), 99% of level 2, 97% of level 3 and 95% of level 4.
 >
-> **Limits.** Cutting off every host next to the database always survives, for less than half the reward: the reward settings value keeping hosts online over never losing the database. On new maps with new attacks, the agent's guesses about fast and rerouting are close to a coin flip, and it is wrong about rooted more often than right.
+> **Limits.** Cutting off every host next to the database always survives, for less than half the reward. On new maps with new attacks, the agent's guesses about fast and rerouting are close to a coin flip, and it is wrong about rooted more often than right.
 
-Reproduce with `python run_map_study.py --steps 300000`.
+Reproduce with `python run_map_study.py --steps 300000 --loss-reward -500`; leave out `--loss-reward` for the current penalty.
 
 ### 7-host enterprise network
 
