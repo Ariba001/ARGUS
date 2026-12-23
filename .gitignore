@@ -34,6 +34,7 @@ packages/soc-dashboard/.vite/
 
 # Utility scripts (development only)
 test_*.py
+!tests/test_*.py
 *_test.py
 run_*.cmd
 run_*.sh

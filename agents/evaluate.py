@@ -53,7 +53,7 @@ def detailed_evaluation(
     action_counts = {i: 0 for i in range(env.action_space.n)}
 
     for ep in range(num_episodes):
-        ep_seed = seed + ep * 1000
+        ep_seed = seed + ep
         obs, info = env.reset(seed=ep_seed)
 
         episode_reward = 0.0
@@ -153,14 +153,16 @@ def print_comparison_table(results: dict[str, dict[str, float]]) -> None:
     ]
 
     # Header
-    print(f"{'Metric':<30} {'PPO Agent':<15} {'Rule-Based SOAR':<18} {'Random':<12} {'Do-Nothing':<12}")
-    print("-" * 90)
+    print(f"{'Metric':<30} {'PPO Agent':<15} {'Rule-Based SOAR':<18} {'Random':<12} {'Do-Nothing':<12} {'Isolate Server':<15} {'Isolate Workstn':<16}")
+    print("-" * 123)
 
     for key, label in metrics:
         ppo_val = results.get("PPO Agent", {}).get(key, "N/A")
         soar_val = results.get("RuleBasedSOAR", {}).get(key, "N/A")
         rand_val = results.get("Random", {}).get(key, "N/A")
         none_val = results.get("DoNothing", {}).get(key, "N/A")
+        iso_val = results.get("IsolateServer", {}).get(key, "N/A")
+        ws_val = results.get("IsolateWorkstation", {}).get(key, "N/A")
 
         def fmt(v):
             if isinstance(v, float):
@@ -171,7 +173,7 @@ def print_comparison_table(results: dict[str, dict[str, float]]) -> None:
                 return f"{v:.2f}"
             return str(v)
 
-        print(f"{label:<30} {fmt(ppo_val):<15} {fmt(soar_val):<18} {fmt(rand_val):<12} {fmt(none_val):<12}")
+        print(f"{label:<30} {fmt(ppo_val):<15} {fmt(soar_val):<18} {fmt(rand_val):<12} {fmt(none_val):<12} {fmt(iso_val):<15} {fmt(ws_val):<16}")
 
 
 def main() -> None:
@@ -232,6 +234,8 @@ def main() -> None:
         "RuleBasedSOAR": baseline_results["RuleBasedSOAR"],
         "Random": baseline_results["Random"],
         "DoNothing": baseline_results["DoNothing"],
+        "IsolateServer": baseline_results["IsolateServer"],
+        "IsolateWorkstation": baseline_results["IsolateWorkstation"],
     }
 
     # Print comparison
@@ -253,7 +257,7 @@ def main() -> None:
     # Action distribution
     print("\n--- Action Distribution (PPO) ---")
     num_hosts = env.observation_space.shape[0] // 4
-    action_type_names = ["NOOP", "MONITOR", "DEEP_SCAN", "HONEYFILE", "KILL_PROC", "ISOLATE", "RESTORE"]
+    action_type_names = ["MONITOR", "DEEP_SCAN", "HONEYFILE", "KILL_PROC", "ISOLATE", "RESTORE"]
     total_actions = sum(ppo_results["action_distribution"].values())
     for action_idx_str, count in sorted(ppo_results["action_distribution"].items()):
         if count > 0:

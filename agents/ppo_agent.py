@@ -8,6 +8,7 @@ from the Discrete(31) action space while respecting legal action masks.
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -327,6 +328,13 @@ class RolloutBuffer:
         }
 
 
+def legal_action_mask(env: NetworkDefenceEnv) -> np.ndarray:
+    """Return the environment's action mask, or all-legal if it has none."""
+    if hasattr(env, "get_action_mask"):
+        return env.get_action_mask()
+    return np.ones(env.action_space.n, dtype=bool)
+
+
 class PPOAgent:
     """PPO Agent for ARGUS Network Defence Environment."""
 
@@ -381,18 +389,12 @@ class PPOAgent:
         }
 
     def get_action_mask(self, env: NetworkDefenceEnv) -> np.ndarray:
-        """Get legal action mask for current environment state.
-
-        In the current environment, all 31 actions are always valid.
-        This method exists for future compatibility when action masking
-        might be added (e.g., can't isolate already isolated host).
+        """Get the environment's legal action mask.
 
         Returns:
-            Boolean array of shape (31,) where True = legal action
+            Boolean array of shape (action_dim,) where True = legal action
         """
-        # All actions are currently legal in the environment
-        # NOOP (0) + 6 action types * 5 hosts = 31
-        return np.ones(self.action_dim, dtype=bool)
+        return legal_action_mask(env)
 
     def select_action(
         self,
@@ -677,6 +679,9 @@ def evaluate_agent(
         - mean_containment_time: Average step when attack contained
         - network_availability: Average network availability
     """
+    # Work on a copy so evaluating mid-training leaves the caller's episode intact.
+    env = copy.deepcopy(env)
+
     episode_rewards = []
     crown_jewel_survived = []
     detection_times = []
@@ -770,6 +775,26 @@ class DoNothingDefender:
         return 0  # NOOP
 
 
+class IsolateHostDefender:
+    """Isolate one fixed host on step 1, then NOOP.
+
+    Red's path to the DB is a fixed line, so this shows how much of an agent's
+    score needs no learning at all.
+    """
+
+    def __init__(self, host: int) -> None:
+        self.host = host
+        self.step_count = 0
+
+    def reset(self) -> None:
+        self.step_count = 0
+
+    def select_action(self, obs: np.ndarray, action_mask: np.ndarray | None = None) -> int:
+        self.step_count += 1
+        # ISOLATE_HOST: actions 21-25 (host 0-4)
+        return 21 + self.host if self.step_count == 1 else 0
+
+
 class RuleBasedSOARDefender:
     """Rule-based SOAR (Security Orchestration, Automation and Response) defender.
 
@@ -823,7 +848,8 @@ class RuleBasedSOARDefender:
 
         # Priority 1: If critical host (DB=4, Server=3) compromised and not isolated -> ISOLATE
         for host in [4, 3]:  # DB, Server
-            if host in compromised_hosts and host not in isolated_hosts:
+            legal = action_mask is None or action_mask[21 + host]
+            if legal and host in compromised_hosts and host not in isolated_hosts:
                 # ISOLATE_HOST: actions 21-25 (host 0-4)
                 return 21 + host
 
@@ -863,15 +889,19 @@ def run_baseline_evaluation(
     num_episodes: int = 20,
     seed: int = 42,
 ) -> dict[str, dict[str, float]]:
-    """Run evaluation for all three baselines.
+    """Run evaluation for all baselines, on the same seeds as evaluate_agent.
 
     Returns:
         Dictionary with baseline names as keys and metrics as values.
     """
+    env = copy.deepcopy(env)
+
     baselines = {
         "Random": RandomDefender(seed=seed),
         "DoNothing": DoNothingDefender(),
         "RuleBasedSOAR": RuleBasedSOARDefender(seed=seed),
+        "IsolateServer": IsolateHostDefender(host=3),
+        "IsolateWorkstation": IsolateHostDefender(host=2),
     }
 
     results = {}
@@ -884,7 +914,7 @@ def run_baseline_evaluation(
         availability_scores = []
 
         for ep in range(num_episodes):
-            ep_seed = seed + ep * 1000 + hash(name) % 1000
+            ep_seed = seed + ep
             obs, info = env.reset(seed=ep_seed)
 
             if hasattr(defender, "reset"):
@@ -897,7 +927,7 @@ def run_baseline_evaluation(
             step = 0
 
             while True:
-                action_mask = np.ones(31, dtype=bool)  # All actions legal
+                action_mask = legal_action_mask(env)
 
                 if hasattr(defender, "select_action"):
                     if name == "RuleBasedSOAR":

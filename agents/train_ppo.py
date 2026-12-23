@@ -30,6 +30,10 @@ from env.network import NetworkDefenceEnv
 from env.flexible_network import FlexibleNetworkDefenceEnv, TopologyConfig
 
 
+# Training episodes use seeds from here up; evaluation uses small seeds.
+TRAIN_SEED_OFFSET = 1_000_000
+
+
 def setup_logging(log_dir: Path) -> dict[str, Any]:
     """Setup logging directories and files."""
     log_dir.mkdir(parents=True, exist_ok=True)
@@ -147,7 +151,7 @@ def train(config: PPOConfig, args: argparse.Namespace) -> PPOAgent:
     last_log_time = start_time
 
     for step in range(1, args.total_steps + 1):
-        # Get action mask (all actions legal for now)
+        # Get action mask
         action_mask = agent.get_action_mask(env)
 
         # Select action
@@ -177,8 +181,9 @@ def train(config: PPOConfig, args: argparse.Namespace) -> PPOAgent:
                 "episode_count": episode_count,
             }, "ep_")
 
-            # Reset environment
-            obs, info = env.reset()
+            # Reset with a new seed: an unseeded reset replays the same noise.
+            # The offset keeps training seeds apart from evaluation seeds.
+            obs, info = env.reset(seed=TRAIN_SEED_OFFSET * (config.seed + 1) + episode_count)
             episode_reward = 0.0
             episode_step = 0
 

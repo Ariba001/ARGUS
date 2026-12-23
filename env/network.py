@@ -317,9 +317,6 @@ class NetworkDefenceEnv(gym.Env):
 
         self._step_count += 1
 
-        # Track Red position before action
-        red_pos_before = self._red_current_host
-
         # ---- 1. Blue action ---- #
         self._apply_blue_action(action)
 
@@ -344,9 +341,9 @@ class NetworkDefenceEnv(gym.Env):
             # Use simulated red actions (more realistic but more complex)
             self._execute_simulated_red_actions()
 
-        # Check if Red was contained (tried to move but couldn't)
-        if self._red_current_host == red_pos_before and red_pos_before != DB:
-            # Red tried to advance but was blocked (likely by isolation)
+        # Red was contained only if it tried to move and isolation stopped it.
+        # Standing still is not enough: Red also waits between advances.
+        if self.use_scripted_red and self._red.last_move_blocked:
             self._red_contained_before_db = True
 
         # ---- 3. Update Blue observations from ground truth ---- #
@@ -663,17 +660,22 @@ class NetworkDefenceEnv(gym.Env):
         # Get true states for info
         compromised = np.zeros(NUM_HOSTS, dtype=np.int32)
         isolated = np.zeros(NUM_HOSTS, dtype=np.int32)
+        availability = np.zeros(NUM_HOSTS, dtype=np.int32)  # 0=ONLINE, 1=ISOLATED, 2=DEGRADED
         for host_id, host in self._hosts.items():
             if host.compromise_state != CompromiseState.CLEAN:
                 compromised[host_id] = 1
             if host.availability_status == AvailabilityStatus.ISOLATED:
                 isolated[host_id] = 1
+                availability[host_id] = 1
+            elif host.availability_status == AvailabilityStatus.DEGRADED:
+                availability[host_id] = 2
 
         return {
             "step": self._step_count,
             "red_position": self._red_current_host,
             "compromised": compromised,
             "isolated": isolated,
+            "availability": availability,
             "host_states": {
                 host_id: {
                     "compromise_state": host.compromise_state.value,

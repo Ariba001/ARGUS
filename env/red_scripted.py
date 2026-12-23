@@ -4,7 +4,8 @@ Red follows a fixed attack path through the network:
     0 (Internet) → 1 (Firewall) → 2 (Workstation) → 3 (Server) → 4 (DB)
 
 Each step, Red attempts to move to the next host on the path.
-If the next host is isolated, Red is blocked and stays put.
+If the next host is isolated, or the host Red is on is isolated (entry
+point excepted), Red is blocked and stays put.
 Otherwise, Red compromises the host and advances.
 
 Red is fully deterministic — no randomness involved.
@@ -29,12 +30,15 @@ class ScriptedRed:
         position_idx: Index *into* attack_path (not the host id) for
                       the furthest host Red currently occupies.
         advance_every: Number of steps between Red advances (default 2 to slow Red down).
+        last_move_blocked: True if Red tried to advance on the latest step and
+                           isolation stopped it (False when Red was just waiting).
         _step_count: Internal step counter.
     """
 
     attack_path: list[int] = field(default_factory=lambda: list(ATTACK_PATH))
     position_idx: int = 0
     advance_every: int = 2
+    last_move_blocked: bool = field(default=False, init=False)
     _step_count: int = field(default=0, init=False)
 
     # ------------------------------------------------------------------ #
@@ -62,6 +66,7 @@ class ScriptedRed:
         """
         # Increment step counter
         self._step_count += 1
+        self.last_move_blocked = False
 
         # Only advance every `advance_every` steps
         if self._step_count % self.advance_every != 0:
@@ -74,8 +79,12 @@ class ScriptedRed:
         next_idx = self.position_idx + 1
         next_host = self.attack_path[next_idx]
 
-        if isolated[next_host]:
-            # Blocked — stay put at current position.
+        # An isolated host has no traffic in or out, so Red is trapped on it. The
+        # entry point is exempt: Red comes from the Internet, not from that host.
+        trapped = self.position_idx > 0 and isolated[self.current_host]
+
+        if trapped or isolated[next_host]:
+            self.last_move_blocked = True
             return self.current_host
 
         # Advance: compromise the next host.
@@ -86,6 +95,7 @@ class ScriptedRed:
     def reset(self) -> None:
         """Reset Red to the start of the attack path."""
         self.position_idx = 0
+        self.last_move_blocked = False
         self._step_count = 0
 
     @property

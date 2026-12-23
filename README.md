@@ -280,16 +280,22 @@ A playable browser version lives in `web/`. It is plain HTML, CSS and JavaScript
 
 ## **Results**
 
-> **Retrain on the fixed environment before filling this in.**
+5-host network, 15-step episodes. PPO was trained for 50,000 steps on each of seeds 1-5. Every row uses the same 100 evaluation episodes (seeds 10000-10099).
 
 | Agent | Mean reward | Crown jewel survival | Episodes |
 |-------|-------------|----------------------|----------|
-| PPO (MLP) | TBD | TBD | TBD |
+| PPO (MLP), mean of 5 seeds | 1612 ± 293 (across seeds) | 0.89 | 5 × 100 |
+| PPO (MLP), best / worst seed | 1854 / 1035 | 1.00 / 0.45 | 100 each |
 | PPO (GNN) | TBD | TBD | TBD |
-| Rule-Based SOAR | TBD | TBD | TBD |
-| Isolate key host | TBD | TBD | TBD |
-| Random | TBD | TBD | TBD |
-| Do-Nothing | TBD | TBD | TBD |
+| Isolate workstation on step 1 | 1766 | 1.00 | 100 |
+| Isolate server on step 1 | 1316 | 1.00 | 100 |
+| Rule-Based SOAR | 1139 | 0.99 | 100 |
+| Do-Nothing | 299 | 0.00 | 100 |
+| Random | -173 | 0.38 | 100 |
+
+> **PPO does not yet beat a fixed rule.** Red always follows the same path, so isolating the workstation on step 1 wins every episode. Four of five PPO seeds learned that same opening move.
+
+Reproduce with `python run_retrain_ppo.py --steps 50000 --seeds 1 2 3 4 5`.
 
 Report the **seed**, **number of training steps** and **evaluation episodes** with every result.
 
@@ -297,8 +303,8 @@ Report the **seed**, **number of training steps** and **evaluation episodes** wi
 
 ## **Roadmap**
 
-- [ ] Retrain MLP agent on the fixed environment
-- [ ] Compare against do-nothing and rule-based baselines over several seeds
+- [x] Retrain MLP agent on the fixed environment
+- [x] Compare against do-nothing and rule-based baselines over several seeds
 - [ ] Per-host action scoring in the GNN
 - [ ] Harder attackers (multiple routes, adaptive behaviour)
 - [ ] Browser game with replay and playable mode

@@ -280,9 +280,6 @@ class FlexibleNetworkDefenceEnv(gym.Env):
 
         self._step_count += 1
 
-        # Track Red position before action
-        red_pos_before = self._red_current_host
-
         # ---- 1. Blue action ---- #
         self._apply_blue_action(action)
 
@@ -306,8 +303,9 @@ class FlexibleNetworkDefenceEnv(gym.Env):
         else:
             self._execute_simulated_red_actions()
 
-        # Check if Red was contained (tried to move but couldn't)
-        if self._red_current_host == red_pos_before and red_pos_before != self._crown_jewel_host:
+        # Red was contained only if it tried to move and isolation stopped it.
+        # Standing still is not enough: Red also waits between advances.
+        if self.use_scripted_red and self._red.last_move_blocked:
             self._red_contained_before_crown = True
 
         # ---- 3. Update Blue observations from ground truth ---- #
@@ -561,17 +559,22 @@ class FlexibleNetworkDefenceEnv(gym.Env):
     def _get_info(self) -> dict[str, Any]:
         compromised = np.zeros(self._num_hosts, dtype=np.int32)
         isolated = np.zeros(self._num_hosts, dtype=np.int32)
+        availability = np.zeros(self._num_hosts, dtype=np.int32)  # 0=ONLINE, 1=ISOLATED, 2=DEGRADED
         for host_id, host in self._hosts.items():
             if host.compromise_state != CompromiseState.CLEAN:
                 compromised[host_id] = 1
             if host.availability_status == AvailabilityStatus.ISOLATED:
                 isolated[host_id] = 1
+                availability[host_id] = 1
+            elif host.availability_status == AvailabilityStatus.DEGRADED:
+                availability[host_id] = 2
 
         return {
             "step": self._step_count,
             "red_position": self._red_current_host,
             "compromised": compromised,
             "isolated": isolated,
+            "availability": availability,
             "crown_jewel_host": self._crown_jewel_host,
             "entry_point_host": self._entry_point_host,
             "num_hosts": self._num_hosts,

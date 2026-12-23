@@ -1,72 +1,95 @@
+"""Train PPO on the 5-host network with one or more seeds and summarise the results.
+
+Example:
+    python run_retrain_ppo.py --steps 50000 --seeds 1 2 3 4 5
+"""
+
 import argparse
+import json
 from pathlib import Path
 
+import numpy as np
 import torch
 
-from agents.ppo_agent import PPOAgent, PPOConfig
+from agents.ppo_agent import PPOConfig, evaluate_agent, make_env, run_baseline_evaluation
 from agents.train_ppo import train
-from env.network import NetworkDefenceEnv
 
-def main():
-    parser = argparse.ArgumentParser(description='Train PPO agent with updated reward structure')
-    parser.add_argument('--steps', type=int, default=50000, help='Training steps')
-    parser.add_argument('--seed', type=int, default=42, help='Random seed')
-    parser.add_argument('--output_dir', type=str, default='logs/retrain', help='Output directory for logs/checkpoints')
-    args = parser.parse_args()
+# Every trained agent and every baseline is scored on these same episodes.
+FINAL_EVAL_SEED = 10_000
 
-    # Create environment with updated reward config
-    env = NetworkDefenceEnv(
-        max_steps=15,
-        use_scripted_red=True,
-        red_seed=args.seed,
-        blue_seed=args.seed,
-    )
 
-    # PPO configuration
+def train_one(seed: int, args: argparse.Namespace) -> dict[str, float]:
+    """Train one agent and return its metrics on the shared evaluation episodes."""
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+
     config = PPOConfig(
         learning_rate=3e-4,
         clip_epsilon=0.2,
         entropy_coef=0.01,
         gamma=0.99,
         gae_lambda=0.95,
-        device='cuda' if torch.cuda.is_available() else 'cpu',
+        device=args.device,
         max_episode_steps=15,
+        seed=seed,
+        log_interval=1000,
+        checkpoint_interval=10000,
+        eval_interval=5000,
     )
-
-    # Initialize agent
-    agent = PPOAgent(
-        obs_dim=20,
-        action_dim=31,
+    log_dir = Path(args.output_dir) / f"seed_{seed}"
+    agent = train(
         config=config,
-    )
-
-    # Train agent
-    train(
-        config=PPOConfig(
-            learning_rate=3e-4,
-            clip_epsilon=0.2,
-            entropy_coef=0.01,
-            gamma=0.99,
-            gae_lambda=0.95,
-            device='cuda' if torch.cuda.is_available() else 'cpu',
-            max_episode_steps=15,
-            seed=args.seed,
-            log_interval=100,
-            checkpoint_interval=10000,
-            eval_interval=10000,
-        ),
         args=argparse.Namespace(
             total_steps=args.steps,
             eval_episodes=20,
-            log_dir=str(Path(args.output_dir)),
-            seed=args.seed,
-        )
+            log_dir=str(log_dir),
+            seed=seed,
+            topology="original",
+            random_seed=seed,
+        ),
+    )
+    return evaluate_agent(
+        agent, make_env(config), num_episodes=args.eval_episodes, seed=FINAL_EVAL_SEED
     )
 
-    # Save final checkpoint
-    agent.save_checkpoint(Path(args.output_dir) / 'checkpoint_final.pt')
 
-    env.close()
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--steps", type=int, default=50000, help="Training steps per seed")
+    parser.add_argument("--seeds", type=int, nargs="+", default=[42], help="Training seeds")
+    parser.add_argument("--eval-episodes", type=int, default=100, help="Final evaluation episodes")
+    parser.add_argument("--device", default="cpu", choices=["auto", "cpu", "cuda"])
+    parser.add_argument("--output_dir", type=str, default="logs/retrain", help="Output directory")
+    args = parser.parse_args()
 
-if __name__ == '__main__':
+    ppo = {seed: train_one(seed, args) for seed in args.seeds}
+    baselines = run_baseline_evaluation(
+        make_env(PPOConfig(max_episode_steps=15)),
+        num_episodes=args.eval_episodes,
+        seed=FINAL_EVAL_SEED,
+    )
+
+    print("\nSUMMARY (same evaluation episodes for every row)")
+    rows = {f"PPO seed {seed}": metrics for seed, metrics in ppo.items()} | baselines
+    for name, m in rows.items():
+        print(
+            f"  {name:<18} reward={m['mean_reward']:9.2f} ± {m['std_reward']:7.2f}  "
+            f"survival={m['crown_jewel_survival']:.2f}  availability={m['network_availability']:.2f}"
+        )
+    rewards = [m["mean_reward"] for m in ppo.values()]
+    print(f"  PPO across seeds: {np.mean(rewards):.2f} ± {np.std(rewards):.2f}")
+
+    summary_path = Path(args.output_dir) / "summary.json"
+    summary = {
+        "steps": args.steps,
+        "eval_episodes": args.eval_episodes,
+        "eval_seed": FINAL_EVAL_SEED,
+        "ppo": ppo,
+        "baselines": baselines,
+    }
+    summary_path.write_text(json.dumps(summary, indent=2))
+    print(f"Summary saved: {summary_path}")
+
+
+if __name__ == "__main__":
     main()
