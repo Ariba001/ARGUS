@@ -5,6 +5,8 @@ and final performance. See docs/training/curriculum.md for details.
 
 Usage:
     python agents/train_curriculum.py --stages original:50000 enterprise:100000 enterprise_bline:100000 enterprise_meander:150000 random_10:200000
+
+A new agent is started whenever the observation or action size changes between stages.
 """
 
 from __future__ import annotations
@@ -24,8 +26,12 @@ import torch
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from agents.ppo_agent import PPOAgent, PPOConfig, evaluate_agent, run_baseline_evaluation
+from env.graph_observation import GraphObservation
 from env.network import NetworkDefenceEnv
 from env.flexible_network import FlexibleNetworkDefenceEnv, TopologyConfig
+
+# Curriculum names for attackers -> the environment's names
+ATTACKERS = {"scripted": "scripted", "bline": "scripted", "meander": "varying"}
 
 
 @dataclass
@@ -108,10 +114,10 @@ DEFAULT_CURRICULUM = [
 
 
 def parse_stage(stage_str: str) -> StageConfig:
-    """Parse stage string in format: name:steps[topology][attacker][num_hosts]"""
+    """Parse ``topology[_attacker][_num_hosts]:steps``, such as ``random_10_meander:200000``."""
     parts = stage_str.split(":")
     if len(parts) != 2:
-        raise ValueError(f"Invalid stage format: {stage_str}. Use 'name:steps'")
+        raise ValueError(f"Invalid stage format: {stage_str}. Use 'name:steps', such as 'random_10:200000'")
 
     name, rest = parts
     step_str = ""
@@ -132,9 +138,8 @@ def parse_stage(stage_str: str) -> StageConfig:
     if remaining.startswith("_"):
         remaining = remaining[1:]
 
-    # Parse known suffixes
-    suffixes = remaining.split("_")
-    for suffix in suffixes:
+    # The name says which topology, attacker and size to use; suffixes after the steps also work
+    for suffix in [*name.split("_"), *remaining.split("_")]:
         if suffix in ["original", "enterprise", "random"]:
             topology = suffix
         elif suffix in ["scripted", "bline", "meander"]:
@@ -175,11 +180,14 @@ def parse_stage(stage_str: str) -> StageConfig:
 
 def create_env_for_stage(stage: StageConfig, seed: int, max_episode_steps: int) -> NetworkDefenceEnv:
     """Create environment for a curriculum stage."""
+    use_gnn = stage.ppo_config is not None and stage.ppo_config.use_gnn
+    settings = {"attacker": ATTACKERS[stage.attacker], "observe_progress": use_gnn}
     if stage.topology == "original":
         env = NetworkDefenceEnv(
             max_steps=max_episode_steps,
             blue_seed=seed,
             red_seed=seed + 1,
+            **settings,
         )
     elif stage.topology == "enterprise":
         env = FlexibleNetworkDefenceEnv(
@@ -187,21 +195,23 @@ def create_env_for_stage(stage: StageConfig, seed: int, max_episode_steps: int) 
             max_steps=max_episode_steps,
             blue_seed=seed,
             red_seed=seed + 1,
+            **settings,
             graph_seed=0,
         )
     elif stage.topology == "random":
         num_hosts = stage.num_hosts or 10
         env = FlexibleNetworkDefenceEnv(
-            topology_config=TopologyConfig(num_hosts=num_hosts, seed=seed),
+            topology_config=TopologyConfig(min_hosts=num_hosts, max_hosts=num_hosts, seed=seed),
             max_steps=max_episode_steps,
             blue_seed=seed,
             red_seed=seed + 1,
+            **settings,
             graph_seed=seed,
         )
     else:
         raise ValueError(f"Unknown topology: {stage.topology}")
 
-    return env
+    return GraphObservation(env) if use_gnn else env
 
 
 def get_obs_action_dims(env: NetworkDefenceEnv) -> tuple[int, int]:
@@ -262,6 +272,13 @@ def save_config(log_dir: Path, curriculum: list[StageConfig], current_stage_idx:
         json.dump(config_dict, f, indent=2)
 
 
+def apply_stage_settings(config: PPOConfig, stage: StageConfig) -> None:
+    """Switch to a stage's learning settings, keeping the device and seed."""
+    for name in ("learning_rate", "entropy_coef", "use_gnn", "gnn_hidden_dim", "gnn_num_layers", "hidden_dim"):
+        if stage.ppo_config is not None:
+            setattr(config, name, getattr(stage.ppo_config, name))
+
+
 def train_stage(
     agent: PPOAgent,
     env: NetworkDefenceEnv,
@@ -277,24 +294,7 @@ def train_stage(
     print(f"Steps: {stage.steps}")
     print(f"{'='*60}")
 
-    # Update agent config for this stage
-    if stage.ppo_config:
-        # Preserve some base settings
-        base_lr = agent.config.learning_rate
-        base_device = agent.config.device
-        base_seed = agent.config.seed
-
-        # Apply stage-specific config
-        for attr in ["learning_rate", "entropy_coef", "use_gnn", "gnn_hidden_dim",
-                     "gnn_num_layers", "hidden_dim"]:
-            if hasattr(stage.ppo_config, attr):
-                value = getattr(stage.ppo_config, attr)
-                if value is not None:
-                    setattr(agent.config, attr, value)
-
-        # Ensure device and seed are preserved
-        agent.config.device = base_device
-        agent.config.seed = base_seed
+    apply_stage_settings(agent.config, stage)
 
     obs, info = env.reset(seed=seed)
     episode_reward = 0.0
@@ -438,8 +438,8 @@ def evaluate_on_previous_stages(
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Curriculum training for ARGUS PPO agent")
-    parser.add_argument("--stages", type=str, default="",
-                       help="Comma-separated stages (e.g., 'original:50000,enterprise:100000,random_10:200000')")
+    parser.add_argument("--stages", type=str, nargs="+", default=[],
+                       help="Stages, separated by spaces or commas (e.g., original:50000 random_10:200000)")
     parser.add_argument("--use-default", action="store_true", help="Use default 5-stage curriculum")
     parser.add_argument("--eval-episodes", type=int, default=20, help="Episodes per evaluation")
     parser.add_argument("--log-dir", type=str, default="logs/curriculum", help="Logging directory")
@@ -459,7 +459,7 @@ def main() -> None:
     if args.use_default:
         curriculum = DEFAULT_CURRICULUM
     elif args.stages:
-        curriculum = [parse_stage(s.strip()) for s in args.stages.split(",")]
+        curriculum = [parse_stage(s) for s in ",".join(args.stages).split(",") if s]
     else:
         # Default to quick curriculum for testing
         curriculum = [
@@ -552,17 +552,13 @@ def main() -> None:
 
         # Check if we need to recreate agent (dimension change)
         if env_obs_dim != agent.obs_dim or env_action_dim != agent.action_dim:
-            print(f"\n  Dimension change detected! Recreating agent...")
+            print("\n  Dimension change detected! Recreating agent...")
             print(f"    Old: obs={agent.obs_dim}, act={agent.action_dim}")
             print(f"    New: obs={env_obs_dim}, act={env_action_dim}")
 
-            # Save old agent state
-            old_state = agent.state_dict()
-            old_optimizer = agent.optimizer.state_dict() if agent.optimizer else None
-
-            # Create new agent
+            # Weights are not carried over: they only fit the old dimensions
+            apply_stage_settings(agent.config, stage)
             agent = PPOAgent(obs_dim=env_obs_dim, action_dim=env_action_dim, config=agent.config)
-            # Note: We don't transfer weights because dimensions changed
 
         # Train on this stage
         agent, global_step = train_stage(

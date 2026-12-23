@@ -98,7 +98,7 @@ def generate_random_topology(
     specs = []
     total_hosts = 0
 
-    for subnet_id in selected_subnets:
+    for index, subnet_id in enumerate(selected_subnets):
         # Find matching subnet type config
         type_config = next(t for t in subnet_types if t[0] == subnet_id)
         _, prefix, ports, os_str, host_range, patch, criticality = type_config
@@ -109,9 +109,9 @@ def generate_random_topology(
         else:
             host_count = rng.integers(host_range[0], host_range[1] + 1)
 
-        # Ensure we don't exceed max hosts
-        if total_hosts + host_count > config.max_hosts:
-            host_count = max(1, config.max_hosts - total_hosts)
+        # Leave room for one host in every subnet still to come, the crown jewel included
+        still_to_come = len(selected_subnets) - index - 1
+        host_count = max(1, min(host_count, config.max_hosts - total_hosts - still_to_come))
 
         # Assign VLAN tags
         vlan_map = {
@@ -134,11 +134,8 @@ def generate_random_topology(
         specs.append(spec)
         total_hosts += host_count
 
-        if total_hosts >= config.max_hosts:
-            break
-
     # Ensure minimum hosts
-    if total_hosts < config.min_hosts:
+    while total_hosts < config.min_hosts:
         # Add hosts to non-CROWN subnets
         for spec in specs:
             if spec.subnet_id != SubnetID.CROWN and total_hosts < config.min_hosts:

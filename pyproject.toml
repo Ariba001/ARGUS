@@ -31,7 +31,6 @@ requires-python = ">=3.10"
 dependencies = [
     "numpy>=1.24.0",
     "torch>=2.1.0",
-    "torch-geometric>=2.4.0",
     "gymnasium>=0.29.0",
     "networkx>=3.1.0",
     "pyyaml>=6.0.1",
@@ -157,7 +156,6 @@ show_error_codes = true
 [[tool.mypy.overrides]]
 module = [
     "torch*",
-    "torch_geometric*",
     "gymnasium*",
     "networkx*",
     "yaml*",
