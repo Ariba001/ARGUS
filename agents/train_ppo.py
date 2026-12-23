@@ -84,11 +84,10 @@ def save_config(log_dir: Path, config: PPOConfig, args: argparse.Namespace) -> N
             "max_episode_steps": config.max_episode_steps,
             "seed": config.seed,
             # GNN configuration
+            "graph_obs": config.graph_obs,
             "use_gnn": config.use_gnn,
             "gnn_hidden_dim": config.gnn_hidden_dim,
             "gnn_num_layers": config.gnn_num_layers,
-            "gnn_heads": config.gnn_heads,
-            "gnn_dropout": config.gnn_dropout,
         },
         "training_args": vars(args),
     }
@@ -136,7 +135,11 @@ def train(config: PPOConfig, args: argparse.Namespace) -> PPOAgent:
 
     # Initial baseline evaluation
     print("Running initial baseline evaluation...")
-    baseline_results = run_baseline_evaluation(env, num_episodes=args.eval_episodes, seed=config.seed)
+    # Baselines are fitted to one map, so they are skipped when the map keeps changing
+    one_map = args.topology != "many"
+    baseline_results = (
+        run_baseline_evaluation(env, num_episodes=args.eval_episodes, seed=config.seed) if one_map else {}
+    )
     for name, metrics in baseline_results.items():
         print(f"  {name}: reward={metrics['mean_reward']:.2f}±{metrics['std_reward']:.2f}, "
               f"survival={metrics['crown_jewel_survival']:.2f}, "
@@ -255,7 +258,11 @@ def train(config: PPOConfig, args: argparse.Namespace) -> PPOAgent:
 
     # Final baseline comparison
     print("\nBaseline Comparison:")
-    baseline_results = run_baseline_evaluation(env, num_episodes=args.eval_episodes * 2, seed=config.seed)
+    baseline_results = (
+        run_baseline_evaluation(env, num_episodes=args.eval_episodes * 2, seed=config.seed)
+        if one_map
+        else {}
+    )
     for name, metrics in baseline_results.items():
         print(f"  {name}: reward={metrics['mean_reward']:.2f}±{metrics['std_reward']:.2f}, "
               f"survival={metrics['crown_jewel_survival']:.2f}, "
@@ -304,7 +311,7 @@ def parse_args() -> argparse.Namespace:
 
     # Topology arguments
     parser.add_argument("--topology", type=str, default="original",
-                       choices=["original", "5-host", "enterprise", "7-host", "random"],
+                       choices=["original", "5-host", "enterprise", "7-host", "random", "many"],
                        help="Network topology to train on")
     parser.add_argument("--attacker", choices=["scripted", "varying"], default="scripted",
                        help="Fixed path, or random route and timing")
@@ -312,10 +319,8 @@ def parse_args() -> argparse.Namespace:
 
     # GNN arguments
     parser.add_argument("--use-gnn", action="store_true", help="Use GNN encoder instead of MLP")
-    parser.add_argument("--gnn-hidden-dim", type=int, default=128, help="GNN hidden dimension")
-    parser.add_argument("--gnn-num-layers", type=int, default=3, help="Number of GATv2 layers")
-    parser.add_argument("--gnn-heads", type=int, default=4, help="Number of attention heads")
-    parser.add_argument("--gnn-dropout", type=float, default=0.1, help="GNN dropout rate")
+    parser.add_argument("--gnn-hidden-dim", type=int, default=64, help="GNN hidden dimension")
+    parser.add_argument("--gnn-num-layers", type=int, default=3, help="Rounds of message passing")
     return parser.parse_args()
 
 
@@ -347,8 +352,6 @@ def main() -> None:
         use_gnn=args.use_gnn,
         gnn_hidden_dim=args.gnn_hidden_dim,
         gnn_num_layers=args.gnn_num_layers,
-        gnn_heads=args.gnn_heads,
-        gnn_dropout=args.gnn_dropout,
     )
 
     # Set random seeds

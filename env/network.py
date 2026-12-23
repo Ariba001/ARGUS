@@ -712,6 +712,14 @@ class NetworkDefenceEnv(gym.Env):
             "reward_breakdown": self._reward_calculator.get_episode_summary(),
         }
 
+    def get_adjacency(self) -> dict[int, list[int]]:
+        """Return the hosts connected to each host."""
+        return ADJACENCY
+
+    def get_host_criticality(self, host_id: int) -> int:
+        """Return how important a host is to the business, from 1 to 5."""
+        return self._hosts[host_id].business_criticality
+
     def get_host_name(self, host_id: int) -> str:
         """Return a host's name, such as "firewall"."""
         return self._hosts[host_id].hostname

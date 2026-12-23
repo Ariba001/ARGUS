@@ -623,6 +623,10 @@ class FlexibleNetworkDefenceEnv(gym.Env):
             "reward_breakdown": self._reward_calculator.get_episode_summary(),
         }
 
+    def get_host_criticality(self, host_id: int) -> int:
+        """Return how important a host is to the business, from 1 to 5."""
+        return self._hosts[host_id].business_criticality
+
     def get_host_name(self, host_id: int) -> str:
         """Return a host's name, such as "firewall"."""
         return self._hosts[host_id].hostname
@@ -687,12 +691,13 @@ class FlexibleNetworkDefenceEnv(gym.Env):
 
                 can_execute, _ = self._blue.can_execute_action(action_type, target_host)
 
-                # Business rule: Crown jewel (business_criticality=5) cannot be isolated
+                # Business rule: the crown jewel cannot be isolated
                 # This prevents the defender from accidentally cutting off critical business operations
-                if action_type == BlueActionType.ISOLATE_HOST:
-                    target_host_obj = self._topology.graph.nodes[target_host]["host"]
-                    if target_host_obj.business_criticality == 5:
-                        can_execute = False
+                if (
+                    action_type == BlueActionType.ISOLATE_HOST
+                    and target_host == self._crown_jewel_host
+                ):
+                    can_execute = False
 
                 mask[action_idx] = can_execute
 

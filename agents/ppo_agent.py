@@ -20,17 +20,11 @@ import torch.nn.functional as F
 import torch.optim as optim
 from torch.distributions import Categorical
 
+from agents.gnn_encoder import GNNActorCritic
 from env.flexible_network import FlexibleNetworkDefenceEnv, TopologyConfig
+from env.graph_observation import GraphObservation, ManyNetworks
 from env.network import NetworkDefenceEnv
 from env.red_scripted import ATTACK_ROUTES
-
-# GNN imports
-try:
-    from agents.gnn_encoder import GNNActorCritic
-    GNN_AVAILABLE = True
-except ImportError:
-    GNN_AVAILABLE = False
-
 
 @dataclass
 class PPOConfig:
@@ -40,10 +34,10 @@ class PPOConfig:
     hidden_dim: int = 256
     num_layers: int = 2
     use_gnn: bool = False  # Use GNN encoder instead of MLP
-    gnn_hidden_dim: int = 128
+    gnn_hidden_dim: int = 64
     gnn_num_layers: int = 3
-    gnn_heads: int = 4
-    gnn_dropout: float = 0.1
+    # Observe any network in one common layout, map included; use_gnn implies this
+    graph_obs: bool = False
 
     # PPO hyperparameters
     learning_rate: float = 3e-4
@@ -139,10 +133,8 @@ class ActorCritic(nn.Module):
         hidden_dim: int = 256,
         num_layers: int = 2,
         use_gnn: bool = False,
-        gnn_hidden_dim: int = 128,
+        gnn_hidden_dim: int = 64,
         gnn_num_layers: int = 3,
-        gnn_heads: int = 4,
-        gnn_dropout: float = 0.1,
     ) -> None:
         super().__init__()
 
@@ -151,18 +143,7 @@ class ActorCritic(nn.Module):
         self.action_dim = action_dim
 
         if use_gnn:
-            # GATv2 encoder - GNNActorCritic has its own policy/value heads
-            from agents.gnn_encoder import GNNActorCritic as GNNBackbone
-            self.backbone = GNNBackbone(
-                obs_dim=obs_dim,
-                action_dim=action_dim,
-                hidden_dim=gnn_hidden_dim,
-                num_layers=gnn_num_layers,
-                gnn_hidden_dim=gnn_hidden_dim,
-                gnn_num_layers=gnn_num_layers,
-                gnn_heads=gnn_heads,
-                dropout=gnn_dropout,
-            )
+            self.backbone = GNNActorCritic(hidden_dim=gnn_hidden_dim, num_layers=gnn_num_layers)
             # No separate heads needed - GNNActorCritic includes them
             self.policy_head = None
             self.value_head = None
@@ -368,6 +349,9 @@ class PPOAgent:
             action_dim=action_dim,
             hidden_dim=self.config.hidden_dim,
             num_layers=self.config.num_layers,
+            use_gnn=self.config.use_gnn,
+            gnn_hidden_dim=self.config.gnn_hidden_dim,
+            gnn_num_layers=self.config.gnn_num_layers,
         ).to(self.device)
 
         # Optimizer
@@ -658,36 +642,51 @@ class PPOAgent:
         return probs.squeeze(0).cpu().numpy()
 
 
+# Random networks used for training on many maps; test on seeds outside this range
+TRAINING_NETWORKS = range(100)
+
+
 def make_env(
     config: PPOConfig | None = None,
     seed: int | None = None,
     topology: str = "original",
     topology_seed: int = 42,
-) -> NetworkDefenceEnv | FlexibleNetworkDefenceEnv:
+) -> NetworkDefenceEnv | FlexibleNetworkDefenceEnv | GraphObservation | ManyNetworks:
     """Create the environment for a topology.
 
     Args:
         config: Episode length, attacker and observation settings
         seed: Environment seed (defaults to ``config.seed``)
-        topology: "original"/"5-host", "enterprise"/"7-host" or "random"
+        topology: "original"/"5-host", "enterprise"/"7-host", "random", or "many": a
+            different one of the ``TRAINING_NETWORKS`` random networks every episode
         topology_seed: Which random network to build, for ``topology="random"``
     """
     cfg = config or PPOConfig()
     env_seed = seed if seed is not None else cfg.seed
+    graph_obs = cfg.graph_obs or cfg.use_gnn
+    if topology == "many":
+        if not graph_obs:
+            raise ValueError('topology="many" needs graph_obs or use_gnn: network sizes differ')
+        return ManyNetworks(
+            [make_env(cfg, env_seed, "random", network) for network in TRAINING_NETWORKS]
+        )
+
     settings: dict[str, Any] = {
         "max_steps": cfg.max_episode_steps,
         "blue_seed": env_seed,
         "red_seed": env_seed + 1 if env_seed is not None else None,
         "attacker": cfg.attacker,
-        "observe_progress": cfg.observe_progress,
+        "observe_progress": cfg.observe_progress or graph_obs,
     }
     if topology in ("original", "5-host"):
-        return NetworkDefenceEnv(**settings)
-    if topology in ("enterprise", "7-host"):
-        return FlexibleNetworkDefenceEnv(topology="enterprise", **settings)
-    if topology == "random":
-        return FlexibleNetworkDefenceEnv(topology_config=TopologyConfig(seed=topology_seed), **settings)
-    raise ValueError(f"Unknown topology: {topology}")
+        env = NetworkDefenceEnv(**settings)
+    elif topology in ("enterprise", "7-host"):
+        env = FlexibleNetworkDefenceEnv(topology="enterprise", **settings)
+    elif topology == "random":
+        env = FlexibleNetworkDefenceEnv(topology_config=TopologyConfig(seed=topology_seed), **settings)
+    else:
+        raise ValueError(f"Unknown topology: {topology}")
+    return GraphObservation(env) if graph_obs else env
 
 
 def score_policy(
@@ -820,7 +819,8 @@ class IsolateHostDefender:
 
     def select_action(self, obs: np.ndarray, action_mask: np.ndarray | None = None) -> int:
         self.step_count += 1
-        return self.action if self.step_count == 1 else 0
+        legal = action_mask is None or action_mask[self.action]
+        return self.action if self.step_count == 1 and legal else 0
 
 
 class HoneyfileDefender:
@@ -934,7 +934,11 @@ class RuleBasedSOARDefender:
                 return 1 + n + host  # DEEP_HOST_SCAN
 
         # Priority 5: Monitor all non-isolated hosts (round-robin)
-        non_isolated = [h for h in range(n) if h not in isolated_hosts]
+        non_isolated = [
+            h
+            for h in range(n)
+            if h not in isolated_hosts and (action_mask is None or action_mask[1 + h])
+        ]
         if non_isolated:
             host = non_isolated[self.step_count % len(non_isolated)]
             return 1 + host  # MONITOR

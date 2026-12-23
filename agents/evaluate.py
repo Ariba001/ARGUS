@@ -29,12 +29,12 @@ def num_hosts_in(env: NetworkDefenceEnv) -> int:
     return (int(env.action_space.n) - 1) // 6
 
 
-def load_agent(checkpoint_path: Path, device: str = "auto", obs_dim: int = 20, action_dim: int = 31) -> PPOAgent:
+def load_agent(checkpoint_path: Path, device: str = "auto", obs_dim: int = 20, action_dim: int = 31, use_gnn: bool = False) -> PPOAgent:
     """Load agent from checkpoint."""
     if device == "auto":
         device = "cuda" if torch.cuda.is_available() else "cpu"
 
-    agent = PPOAgent(obs_dim=obs_dim, action_dim=action_dim, config=PPOConfig(device=device))
+    agent = PPOAgent(obs_dim=obs_dim, action_dim=action_dim, config=PPOConfig(device=device, use_gnn=use_gnn))
     agent.load_checkpoint(checkpoint_path)
     agent.set_training_mode(False)
     return agent
@@ -82,7 +82,7 @@ def detailed_evaluation(
                 db_compromised = True
 
             if first_detection is None:
-                num_hosts = num_hosts_in(env)
+                num_hosts = len(info["compromised"])
                 for i in range(num_hosts):
                     alert_level = obs[4 * i + 2]
                     if alert_level > 0:
@@ -91,7 +91,7 @@ def detailed_evaluation(
 
             if first_containment is None:
                 isolated = info.get("isolated", np.zeros(env.action_space.n))
-                num_hosts = num_hosts_in(env)
+                num_hosts = len(info["compromised"])
                 for i in range(num_hosts):
                     if isolated[i] == 1 and compromised[i] == 1:
                         first_containment = step
@@ -111,7 +111,7 @@ def detailed_evaluation(
 
         availability = info.get("availability", np.zeros(env.action_space.n))
         online_count = np.sum(availability == 0)
-        num_hosts = num_hosts_in(env)
+        num_hosts = len(info["compromised"])
         availability_scores.append(online_count / float(num_hosts))
 
         episode_data.append({
@@ -187,11 +187,14 @@ def main() -> None:
     # The environment must show the agent the same observation it was trained on
     saved_config = torch.load(checkpoint_path, map_location="cpu", weights_only=False)["config"]
     observe_progress = getattr(saved_config, "observe_progress", False)
+    use_gnn = getattr(saved_config, "use_gnn", False)
 
     env_config = PPOConfig(
         max_episode_steps=args.max_episode_steps,
         attacker=args.attacker,
         observe_progress=observe_progress,
+        graph_obs=getattr(saved_config, "graph_obs", False),
+        use_gnn=use_gnn,
     )
     env = make_env(env_config, args.seed, args.topology, args.random_seed)
     obs_dim = env.observation_space.shape[0]
@@ -199,7 +202,7 @@ def main() -> None:
 
     # Load agent with correct dimensions
     print(f"Loading agent from {checkpoint_path}...")
-    agent = load_agent(checkpoint_path, args.device, obs_dim, action_dim)
+    agent = load_agent(checkpoint_path, args.device, obs_dim, action_dim, use_gnn)
     print(f"Agent loaded. Training step: {agent.global_step}, Episodes: {agent.episode_count}")
 
     # Evaluate PPO agent

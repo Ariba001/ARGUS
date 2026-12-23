@@ -102,7 +102,6 @@ DEFAULT_CURRICULUM = [
             hidden_dim=256,
             gnn_hidden_dim=128,
             gnn_num_layers=3,
-            gnn_heads=4,
         )
     ),
 ]
@@ -256,8 +255,6 @@ def save_config(log_dir: Path, curriculum: list[StageConfig], current_stage_idx:
             "use_gnn": config.use_gnn,
             "gnn_hidden_dim": config.gnn_hidden_dim,
             "gnn_num_layers": config.gnn_num_layers,
-            "gnn_heads": config.gnn_heads,
-            "gnn_dropout": config.gnn_dropout,
         },
         "training_args": vars(args),
     }
@@ -289,7 +286,7 @@ def train_stage(
 
         # Apply stage-specific config
         for attr in ["learning_rate", "entropy_coef", "use_gnn", "gnn_hidden_dim",
-                     "gnn_num_layers", "gnn_heads", "gnn_dropout", "hidden_dim"]:
+                     "gnn_num_layers", "hidden_dim"]:
             if hasattr(stage.ppo_config, attr):
                 value = getattr(stage.ppo_config, attr)
                 if value is not None:

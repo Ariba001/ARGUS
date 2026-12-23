@@ -1,16 +1,12 @@
-"""GNN Encoder (GATv2) for ARGUS Network Defence Environment.
+"""Graph neural network policy that works on a network of any size.
 
-This module implements a Graph Attention Network (GATv2) encoder that processes
-the network topology as a graph, replacing the MLP backbone in the PPO agent.
-The GNN leverages the network's adjacency structure for better generalization
-across different network topologies.
+Every host is processed by the same weights, so what the agent learns about one host
+applies to any host on any map. It has three stages:
 
-Features:
-- GATv2Conv layers (PyTorch Geometric)
-- Graph structure derived from network adjacency
-- Node features = 4 dimensions per host (compromise, availability, alert, honeyfile)
-- Global pooling for policy/value heads
-- Deterministic behavior with seeded RNG
+1. Embed: turn each host's features into a vector.
+2. Message passing: each host mixes in the average of its neighbours, repeatedly, so it
+   learns about hosts further away with every round.
+3. Heads: score six actions per host, plus NOOP and the state value for the whole map.
 """
 
 from __future__ import annotations
@@ -18,221 +14,75 @@ from __future__ import annotations
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from torch_geometric.nn import GATv2Conv, global_mean_pool
+
+from env.graph_observation import HOST_FEATURES, MAX_HOSTS, NUM_ACTION_TYPES
 
 
-class GATv2Encoder(nn.Module):
-    """GATv2 encoder for network graph processing.
+class MessagePassing(nn.Module):
+    """One round of neighbours telling each other what they know."""
 
-    The encoder processes the network as a graph where:
-    - Nodes = hosts (5 nodes for original topology)
-    - Edges = adjacency defined in network.py
-    - Node features = 4-dimensional observation per host
-    - Output = fixed-size graph embedding
-    """
-
-    def __init__(
-        self,
-        node_features: int = 4,
-        hidden_dim: int = 128,
-        num_layers: int = 3,
-        heads: int = 4,
-        dropout: float = 0.1,
-        edge_index: list[list[int]] | None = None,
-    ) -> None:
-        """Initialize GATv2 encoder.
-
-        Args:
-            node_features: Input features per node (default 4: compromise, availability, alert, honeyfile)
-            hidden_dim: Hidden dimension per layer
-            num_layers: Number of GATv2 layers
-            heads: Number of attention heads per layer
-            dropout: Dropout rate
-            edge_index: Graph edge indices as list of [source, target] pairs
-        """
+    def __init__(self, hidden_dim: int) -> None:
         super().__init__()
+        self.own = nn.Linear(hidden_dim, hidden_dim)
+        self.neighbours = nn.Linear(hidden_dim, hidden_dim)
+        self.norm = nn.LayerNorm(hidden_dim)
 
-        self.node_features = node_features
-        self.hidden_dim = hidden_dim
-        self.num_layers = num_layers
-        self.heads = heads
-        self.dropout = dropout
-
-        # Default edge index for ARGUS 5-host network (undirected)
-        if edge_index is None:
-            # From env/network.py ADJACENCY:
-            # 0: [1], 1: [0,2,3], 2: [1], 3: [1,4], 4: [3]
-            edge_index = [
-                [0, 1], [1, 0],  # Internet ↔ Firewall
-                [1, 2], [2, 1],  # Firewall ↔ Workstation
-                [1, 3], [3, 1],  # Firewall ↔ Server
-                [3, 4], [4, 3],  # Server ↔ DB
-            ]
-
-        self.register_buffer('edge_index', torch.tensor(edge_index, dtype=torch.long).t().contiguous())
-
-        # Input projection
-        self.input_proj = nn.Linear(node_features, hidden_dim * heads)
-
-        # GATv2 layers
-        self.gat_layers = nn.ModuleList()
-        for i in range(num_layers):
-            in_dim = hidden_dim * heads if i > 0 else hidden_dim * heads
-            out_dim = hidden_dim
-            self.gat_layers.append(
-                GATv2Conv(
-                    in_channels=in_dim,
-                    out_channels=out_dim,
-                    heads=heads,
-                    dropout=dropout,
-                    add_self_loops=True,
-                    edge_dim=None,
-                )
-            )
-
-        # Output projection
-        self.output_proj = nn.Linear(hidden_dim * heads, hidden_dim)
-
-        # Layer normalization
-        self.layer_norms = nn.ModuleList([
-            nn.LayerNorm(hidden_dim * heads) for _ in range(num_layers)
-        ])
-
-        self._init_weights()
-
-    def _init_weights(self) -> None:
-        """Initialize weights."""
-        for module in self.modules():
-            if isinstance(module, nn.Linear):
-                nn.init.orthogonal_(module.weight, gain=nn.init.calculate_gain('relu'))
-                if module.bias is not None:
-                    nn.init.constant_(module.bias, 0)
-
-    def forward(self, x: torch.Tensor, batch: torch.Tensor | None = None) -> torch.Tensor:
-        """Forward pass through GATv2 encoder.
-
-        Args:
-            x: Node features of shape (num_nodes, node_features) or (batch_size, num_nodes, node_features)
-            batch: Batch assignment for each node (optional, defaults to single graph)
-
-        Returns:
-            Graph embedding of shape (batch_size, hidden_dim) or (hidden_dim,)
-        """
-        # Handle batched input
-        if x.dim() == 3:
-            # Batched: (batch, nodes, features) -> (batch * nodes, features)
-            batch_size, num_nodes, feat_dim = x.shape
-            x = x.view(-1, feat_dim)
-
-            # Create batch tensor for PyG
-            if batch is None:
-                batch = torch.arange(batch_size, device=x.device).repeat_interleave(num_nodes)
-
-        # Input projection
-        x = self.input_proj(x)
-        x = F.relu(x)
-
-        # GATv2 layers with residual connections
-        for i, (gat, norm) in enumerate(zip(self.gat_layers, self.layer_norms)):
-            x_res = x
-            x = gat(x, self.edge_index.to(x.device))
-            x = norm(x)
-            x = F.relu(x)
-            x = F.dropout(x, p=self.dropout, training=self.training)
-
-            # Residual connection (skip connection)
-            if i > 0:
-                x = x + x_res
-
-        # Output projection
-        x = self.output_proj(x)
-
-        # Global pooling to get graph embedding
-        if batch is not None:
-            # Batched case: pool each graph separately
-            x = global_mean_pool(x, batch)
-        else:
-            # Single graph: mean pool all nodes
-            x = x.mean(dim=0, keepdim=True)
-
-        return x
+    def forward(self, hosts: torch.Tensor, adjacency: torch.Tensor) -> torch.Tensor:
+        degree = adjacency.sum(dim=-1, keepdim=True).clamp(min=1)
+        messages = adjacency @ hosts / degree
+        return self.norm(hosts + F.relu(self.own(hosts) + self.neighbours(messages)))
 
 
 class GNNActorCritic(nn.Module):
-    """Actor-Critic network with GATv2 encoder.
+    """Actor-critic over the observation built by ``GraphObservation``."""
 
-    Replaces the MLPNetwork backbone with GATv2 encoder.
-    """
-
-    def __init__(
-        self,
-        obs_dim: int = 20,  # 5 hosts * 4 features
-        action_dim: int = 31,  # NOOP + 6 actions * 5 hosts
-        hidden_dim: int = 256,
-        gnn_hidden_dim: int = 128,
-        gnn_num_layers: int = 3,
-        gnn_heads: int = 4,
-        dropout: float = 0.1,
-    ) -> None:
+    def __init__(self, hidden_dim: int = 64, num_layers: int = 3) -> None:
         super().__init__()
-
-        self.obs_dim = obs_dim
-        self.action_dim = action_dim
-        self.hidden_dim = hidden_dim
-
-        # GATv2 encoder
-        self.encoder = GATv2Encoder(
-            node_features=4,  # 4 features per host
-            hidden_dim=gnn_hidden_dim,
-            num_layers=gnn_num_layers,
-            heads=gnn_heads,
-            dropout=dropout,
+        self.embed = nn.Linear(HOST_FEATURES + 1, hidden_dim)  # +1 for elapsed time
+        self.layers = nn.ModuleList(MessagePassing(hidden_dim) for _ in range(num_layers))
+        # Each host is scored with a summary of the whole map beside it
+        self.host_actions = nn.Sequential(
+            nn.Linear(3 * hidden_dim, hidden_dim), nn.ReLU(), nn.Linear(hidden_dim, NUM_ACTION_TYPES)
         )
-
-        # Policy head (outputs action logits)
-        self.policy_head = nn.Linear(gnn_hidden_dim, action_dim)
-
-        # Value head (outputs state value)
-        self.value_head = nn.Linear(gnn_hidden_dim, 1)
-
-        self._init_weights()
-
-    def _init_weights(self) -> None:
-        """Initialize weights."""
-        for module in self.modules():
-            if isinstance(module, nn.Linear):
-                nn.init.orthogonal_(module.weight, gain=nn.init.calculate_gain('relu'))
-                if module.bias is not None:
-                    nn.init.constant_(module.bias, 0)
+        self.noop = nn.Sequential(nn.Linear(2 * hidden_dim, hidden_dim), nn.ReLU(), nn.Linear(hidden_dim, 1))
+        self.value = nn.Sequential(nn.Linear(2 * hidden_dim, hidden_dim), nn.ReLU(), nn.Linear(hidden_dim, 1))
+        # Start close to a uniform policy, so early exploration is even
+        for head in (self.host_actions, self.noop):
+            nn.init.orthogonal_(head[-1].weight, gain=0.01)
+            nn.init.zeros_(head[-1].bias)
 
     def forward(
-        self,
-        obs: torch.Tensor,
-        action_mask: torch.Tensor | None = None,
+        self, obs: torch.Tensor, action_mask: torch.Tensor | None = None
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Forward pass.
+        """Return action logits (batch, actions) and state values (batch, 1)."""
+        batch, n = obs.shape[0], MAX_HOSTS
+        status, details, adjacency, present, progress = obs.split(
+            [4 * n, (HOST_FEATURES - 4) * n, n * n, n, 1], dim=-1
+        )
+        adjacency = adjacency.view(batch, n, n)
+        present = present.unsqueeze(-1)
+        features = torch.cat(
+            [
+                status.view(batch, n, 4),
+                details.view(batch, n, HOST_FEATURES - 4),
+                progress.unsqueeze(1).expand(batch, n, 1),
+            ],
+            dim=-1,
+        )
 
-        Args:
-            obs: Observation tensor of shape (batch, obs_dim)
-            action_mask: Optional boolean mask of shape (batch, action_dim)
+        hosts = F.relu(self.embed(features))
+        for layer in self.layers:
+            hosts = layer(hosts, adjacency)
 
-        Returns:
-            logits: Action logits of shape (batch, action_dim)
-            value: State value of shape (batch, 1)
-        """
-        # Reshape obs from (batch, 20) to (batch, 5, 4) for GNN
-        batch_size = obs.shape[0]
-        obs_reshaped = obs.view(batch_size, 5, 4)  # 5 hosts, 4 features each
+        # Summarise the real hosts only: the average, and the strongest signal
+        average = (hosts * present).sum(dim=1) / present.sum(dim=1).clamp(min=1)
+        strongest = hosts.masked_fill(present == 0, -1e8).amax(dim=1)
+        summary = torch.cat([average, strongest], dim=-1)
 
-        # Encode with GNN
-        graph_emb = self.encoder(obs_reshaped)  # (batch, gnn_hidden_dim)
-
-        # Policy and value heads
-        logits = self.policy_head(graph_emb)
-        value = self.value_head(graph_emb)
-
-        # Apply action mask if provided
+        beside = summary.unsqueeze(1).expand(batch, n, summary.shape[-1])
+        per_host = self.host_actions(torch.cat([hosts, beside], dim=-1))  # (batch, host, kind)
+        # Action ids count through the hosts within each action kind
+        logits = torch.cat([self.noop(summary), per_host.transpose(1, 2).flatten(1)], dim=-1)
         if action_mask is not None:
             logits = logits.masked_fill(~action_mask, -1e8)
-
-        return logits, value
+        return logits, self.value(summary)

@@ -39,7 +39,7 @@ The defender wins by surviving until the time limit. It loses if the crown jewel
 |-----------|------------|
 | Environment | Gymnasium |
 | Algorithm | PPO with GAE |
-| Networks | MLP, or GATv2 graph encoder (PyTorch Geometric) |
+| Networks | MLP, or a message-passing graph network (plain PyTorch) that plays any map of up to 10 hosts |
 | Topologies | 5-host original, enterprise, random |
 | Graphs | NetworkX |
 | Attackers | Scripted (fixed path) and Varying (random route and timing), on every topology |
@@ -57,7 +57,7 @@ The defender wins by surviving until the time limit. It loses if the crown jewel
 | Attacker routing | Fixed path, or one of three routes with random timing (`--attacker varying`) |
 | Reward scaling | Rewards are multiplied by 0.01 for learning only; reported scores are unscaled |
 | MLP agent | Retrained; see [Results](#results) |
-| GNN agent | `--use-gnn` is currently ignored and trains the MLP |
+| GNN agent | Works on networks it was not trained on; see [Generalization](#generalization-to-unseen-networks) |
 | Browser game | In progress |
 
 > **Note:** results produced before the environment fixes are **not valid** and should be discarded.
@@ -71,7 +71,7 @@ ARGUS/
 ├── agents/
 │   ├── ppo_agent.py          # PPO agent, rollout buffer, baselines
 │   ├── imitation.py          # Warm start by copying a hand-written defender
-│   ├── gnn_encoder.py        # GATv2 graph encoder
+│   ├── gnn_encoder.py        # Graph network policy for networks of any size
 │   ├── train_ppo.py          # Training loop
 │   ├── train_curriculum.py   # Phased curriculum training
 │   └── evaluate.py           # Evaluation against baselines
@@ -242,7 +242,7 @@ All reward coefficients live in `configs/reward.yaml` and can be tuned without c
 | Agent | Description |
 |-------|-------------|
 | **PPO (MLP)** | Feed-forward policy and value networks |
-| **PPO (GNN)** | GATv2 encoder over the network graph |
+| **PPO (GNN)** | Applies the same weights to every host, exchanges messages along connections, and scores six actions per host |
 | **Random** | Picks a legal action at random |
 | **Do-Nothing** | Always `NOOP` |
 | **Rule-Based SOAR** | Hand-written defender rules |
@@ -308,6 +308,25 @@ Reproduce the best row with:
 python run_retrain_ppo.py --steps 100000 --seeds 1 2 3 4 5 --eval-episodes 300 \
     --attacker varying --observe-progress --demo-episodes 500
 ```
+
+### Generalization to unseen networks
+
+Each agent trains for 80,000 steps on 100 random networks (varying attacker, 5 seeds) and is then tested without further training. The MLP gets exactly the same observations, map included. Cells show mean reward and survival; ± is across training seeds.
+
+| Agent | 30 new random networks | 7-host enterprise | 5-host original |
+|-------|------------------------|-------------------|-----------------|
+| **PPO (GNN)** | **3100 ± 31**, 1.00 | 2279 ± 41, 1.00 | 1452 ± 46, 1.00 |
+| PPO (MLP) | 1505 ± 173, 0.48 | 2181 ± 65, 1.00 | 255 ± 4, 0.00 |
+| Rule-Based SOAR | 2991, 1.00 | 1615, 0.94 | 1074, 0.99 |
+| Best fixed isolation for each map | 2296, 1.00 | 2216, 1.00 | 1316, 1.00 |
+| Honeyfile + isolate | 2292, 1.00 | 2294, 1.00 | 2074, 0.99 |
+| PPO trained on that map only | - | 2331, 1.00 | 2103, 0.99 |
+
+> **How new are the new networks?** None is identical to a training network, but 19 of the 30 share their wiring with one and differ only in host importance. On 30 networks whose wiring never appeared in training (3 seeds), the GNN scored 3193 with survival 1.00, the MLP 1091 with 0.31, and Rule-Based SOAR 3122.
+>
+> **Limits.** The GNN mostly isolates the gateway to the crown jewel early; it does not wait and react, which is why it trails the 5-host specialist. Part of its reward comes from cleaning the entry host, which stops the penalty for a compromised important host but does not stop Red.
+
+Reproduce with `python run_generalization.py`.
 
 ### 7-host enterprise network
 
