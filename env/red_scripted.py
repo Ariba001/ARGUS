@@ -19,6 +19,8 @@ from dataclasses import dataclass, field
 import networkx as nx
 import numpy as np
 
+from env.attacks import Attack
+
 # Fixed attack path: Red always walks this route toward the DB.
 ATTACK_PATH: list[int] = [0, 1, 2, 3, 4]
 
@@ -108,6 +110,7 @@ class ScriptedRed:
 
         if trapped or isolated[next_host]:
             self.last_move_blocked = True
+            self._on_blocked(isolated)
             return self.current_host
 
         # Advance: compromise the next host.
@@ -118,6 +121,9 @@ class ScriptedRed:
     def _ready_to_advance(self) -> bool:
         """True on the steps when Red tries to move: every ``advance_every`` steps."""
         return self._step_count % self.advance_every == 0
+
+    def _on_blocked(self, isolated: np.ndarray) -> None:
+        """Called when isolation stops Red; the scripted attacker keeps trying."""
 
     def _restart_wait(self) -> None:
         """Called when Red is evicted; the scripted attacker keeps its fixed rhythm."""
@@ -160,3 +166,27 @@ class VaryingRed(ScriptedRed):
 
     def _restart_wait(self) -> None:
         self._next_advance = self._step_count + self._draw_wait()
+
+
+class DesignedRed(VaryingRed):
+    """Carries out one :class:`Attack`, tricks included."""
+
+    def __init__(self, rng: np.random.Generator, attack: Attack, routes: list[list[int]]) -> None:
+        self.attack = attack
+        self.all_routes = routes
+        super().__init__(rng, [list(attack.route)])
+
+    def _draw_wait(self) -> int:
+        return int(self._rng.integers(1, 3) if self.attack.has("fast") else self._rng.integers(2, 4))
+
+    def _on_blocked(self, isolated: np.ndarray) -> None:
+        """Continue from here along an open route, or start again from the entry point."""
+        if not self.attack.has("rerouting"):
+            return
+        here = self.current_host
+        for start in (here, self.attack_path[0]):
+            for route in self.all_routes:
+                if start in route and not any(isolated[h] for h in route[route.index(start) :] if h != route[0]):
+                    self.attack_path = list(route)
+                    self.position_idx = route.index(start)
+                    return

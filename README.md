@@ -42,7 +42,7 @@ The defender wins by surviving until the time limit. It loses if the crown jewel
 | Networks | MLP, or a message-passing graph network (plain PyTorch) that plays any map of up to 10 hosts |
 | Topologies | 5-host original, enterprise, random |
 | Graphs | NetworkX |
-| Attackers | Scripted (fixed path) and Varying (random route and timing), on every topology |
+| Attackers | Scripted (fixed path) and Varying (random route and timing) on every topology; Designed (44 attacks built from routes and tricks) on the 5-host network |
 
 ---
 
@@ -82,6 +82,8 @@ ARGUS/
 │   ├── blue_actions.py       # Defender actions and observations
 │   ├── red_actions.py        # Simulated attacker actions
 │   ├── red_scripted.py       # Scripted attackers
+│   ├── attacks.py            # Attack designs: a route plus up to two tricks
+│   ├── graph_observation.py  # Common observation for any network, and evidence memory
 │   ├── reward.py             # Multi-objective reward calculator
 │   ├── graph.py              # NetworkX topology builder
 │   ├── random_topology.py    # Random topology generator
@@ -274,7 +276,8 @@ The tests cover:
 | Reward table | A sensible defence beats degenerate strategies |
 | Alternative routing | Isolating one host does not always stop the attacker |
 | Eviction | Cleaning Red's host pushes it back; its entry point cannot be cleaned |
-| Browser game | 140 recorded Python episodes give the same state, reward and AI scores in JavaScript (needs Node.js) |
+| Designed attacks | Each trick beats the defence it is meant to beat; the defender is never shown the attack |
+| Browser game | 320 recorded Python episodes give the same state, reward and AI scores in JavaScript (needs Node.js) |
 
 ---
 
@@ -284,13 +287,17 @@ A playable browser version lives in `web/`. It is plain HTML, CSS and JavaScript
 
 Open `web/index.html` in a browser; nothing needs installing.
 
-- **Defend it yourself:** the attacker, Wraith, stays hidden until your decoys, scans or monitors find it. Afterwards you see the AI's score on the same attack, and a replay with Wraith revealed.
-- **Watch the AI:** the trained GNN plays, showing its three most likely moves each turn.
+- **Defend it yourself:** the attacker, Wraith, stays hidden until your decoys, scans or monitors find it. Afterwards you see which attack it was, the AI's score on the same shift, and a replay with Wraith revealed.
+- **Watch the AI:** the attack list shows live which attack Argus suspects. It is never told.
+- **Design an attack:** pick a path and up to two tricks, and send it at Argus.
+
+Wraith also invents attacks. It changes the route or one trick of whatever has worked before, rehearses up to six ideas against Argus, and uses the strongest. New attacks join the list, which the browser remembers.
 
 | File | Job |
 |------|-----|
 | `rules.js` | The game rules, mirroring `env/network.py` |
-| `ai.js` | Runs the trained GNN |
+| `designer.js` | Finds paths, builds attacks and invents new ones |
+| `ai.js` | Runs the trained GNN: moves, and suspicions about the attack |
 | `draw.js` | Characters and animation; decides nothing |
 | `main.js` | Buttons, turns, log and sound |
 | `data.js` | Generated: network, reward numbers and AI weights |
@@ -298,7 +305,7 @@ Open `web/index.html` in a browser; nothing needs installing.
 After changing a rule, a reward or the AI, regenerate the data and run the tests:
 
 ```bash
-python scripts/export_web_data.py --checkpoint logs/retrain/seed_3/checkpoints/ppo_final.pt
+python scripts/export_web_data.py --checkpoint logs/attack_study/decoder_seed_3/checkpoints/ppo_final.pt
 python -m pytest tests/test_web_game.py
 ```
 
@@ -332,6 +339,27 @@ Reproduce the best row with:
 python run_retrain_ppo.py --steps 60000 --seeds 1 2 3 4 5 --eval-episodes 300 \
     --attacker varying --use-gnn --demo-episodes 500 --teacher HoneyfileKill
 ```
+
+### Designed attacks (5-host network)
+
+An attack is one of the network's four routes plus up to two tricks: **fast** (moves every 1-2 turns), **decoy-wise** (ignores honeyfiles), **rooted** (survives Kill) and **rerouting** (goes around isolation). That makes 44 designs. Agents train on 36; the 8 that combine fast + rooted or decoy-wise + rerouting are kept out of training. 150,000 steps, 3 seeds, 400 evaluation episodes per column.
+
+| Defender | Trained designs: reward | Survival | New designs: reward | Survival |
+|----------|-------------------------|----------|---------------------|----------|
+| **PPO with memory** | **1828 ± 19** | 0.91 | **1766 ± 28** | 0.90 |
+| PPO with memory and decoder (in the game) | 1773 ± 19 | 0.89 | 1754 ± 56 | 0.88 |
+| Hand-written evidence rules (their teacher) | 1438 | 0.78 | 718 | 0.45 |
+| Isolate server on step 1 | 1316 | 1.00 | 1316 | 1.00 |
+| PPO without memory | 1251 ± 299 | 0.74 | 843 ± 493 | 0.57 |
+| Honeyfile + isolate | 975 | 0.36 | 1137 | 0.47 |
+| Rule-Based SOAR | 916 | 0.64 | 544 | 0.51 |
+| Honeyfile + kill | 897 | 0.27 | 142 | 0.00 |
+
+> **What this shows.** Memory (missed kills, bypassed decoys, when Red was last seen) is what lets the agent handle unfamiliar attacks. Training it to name the attack as well does not improve its play; it is there so people can see what it suspects.
+>
+> **Limits.** The guesses are uneven. At the end of an episode the decoder recognises decoy-wise attacks well (0.88 trained, 0.97 new) and the route 0.46 of the time (chance is 0.25), but it recognises rooted attacks no better than always answering "no", and is wrong more often than not about fast, rooted and rerouting on new designs. The agent in the game is weakest against fast + decoy-wise attacks, stopping about two in three. Isolating the server at once always survives, for a lower score.
+
+Reproduce with `python run_attack_study.py --steps 150000`.
 
 ### 7-host enterprise network
 
@@ -374,7 +402,8 @@ Report the **seed**, **number of training steps** and **evaluation episodes** wi
 - [x] Retrain MLP agent on the fixed environment
 - [x] Compare against do-nothing and rule-based baselines over several seeds
 - [x] Per-host action scoring in the GNN
-- [ ] Harder attackers (multiple routes, adaptive behaviour)
+- [x] Attackers with several routes and tricks, and new designs
+- [ ] Train Argus against the attacks Wraith invents
 - [x] Browser game with replay and playable mode
 - [ ] Browser game on new random networks
 - [ ] Teach the many-networks GNN to react, using demonstrations

@@ -11,13 +11,21 @@ from __future__ import annotations
 from typing import Any
 
 import gymnasium as gym
+import networkx as nx
 import numpy as np
 from gymnasium import spaces
 
+from env.attacks import Attack, new_attacks, training_attacks
 from env.blue_actions import CLEANING_ACTIONS, BlueActionResult, BlueActionType, SimulatedBlue
 from env.models.host import AvailabilityStatus, CompromiseState, Host, OSType
 from env.red_actions import SimulatedRed
-from env.red_scripted import ATTACK_ROUTES, ScriptedRed, VaryingRed
+from env.red_scripted import (
+    ATTACK_ROUTES,
+    DesignedRed,
+    ScriptedRed,
+    VaryingRed,
+    find_attack_routes,
+)
 from env.reward import MultiObjectiveReward, RewardConfig, load_reward_config
 
 # -------------------------------------------------------------------- #
@@ -150,12 +158,18 @@ class NetworkDefenceEnv(gym.Env):
     ) -> None:
         super().__init__()
 
-        if attacker not in ("scripted", "varying"):
+        if attacker not in ("scripted", "varying", "designed", "new"):
             raise ValueError(f"Unknown attacker: {attacker}")
         self.attacker = attacker
         self.observe_progress = observe_progress
         self.crown_jewel_host: int = DB
         self.attack_routes: list[list[int]] = ATTACK_ROUTES
+        # Designed attackers use every route the network allows
+        self.attacks: list[Attack] = []
+        if attacker in ("designed", "new"):
+            self.attack_routes = find_attack_routes(nx.DiGraph(ADJACENCY), INTERNET, DB)
+            choose = training_attacks if attacker == "designed" else new_attacks
+            self.attacks = choose(self.attack_routes)
 
         self.max_steps: int = max_steps
         self.use_scripted_red = use_scripted_red
@@ -260,7 +274,7 @@ class NetworkDefenceEnv(gym.Env):
 
         Args:
             seed: RNG seed for full determinism.
-            options: Unused, present for Gymnasium compatibility.
+            options: ``{"attack": Attack}`` picks the attack for a designed attacker.
 
         Returns:
             ``(observation, info)``
@@ -284,6 +298,11 @@ class NetworkDefenceEnv(gym.Env):
         # np_random is Gymnasium's generator: seeded resets repeat, others vary.
         if self.attacker == "varying":
             self._red = VaryingRed(self.np_random)
+        elif self.attacks:
+            attack = (options or {}).get("attack")
+            if attack is None:
+                attack = self.attacks[self.np_random.integers(len(self.attacks))]
+            self._red = DesignedRed(self.np_random, attack, self.attack_routes)
         else:
             self._red = ScriptedRed()
         self._simulated_red.reset(initial_host_id=INTERNET)
@@ -291,6 +310,9 @@ class NetworkDefenceEnv(gym.Env):
         self._previous_red_position = INTERNET
 
         # Reset Blue Team
+        attack = self.current_attack
+        self._blue.kill_works = attack is None or not attack.has("rooted")
+        self._blue.decoys_work = attack is None or not attack.has("decoy_wise")
         self._init_blue_observations()
         # Update observations from ground truth to fix initial observation bug
         # Host 0 (Internet) is EXPLOITED in ground truth, Blue should observe this
@@ -616,7 +638,11 @@ class NetworkDefenceEnv(gym.Env):
 
         # Check for honeyfile triggers (attacker accessed honeyfile)
         for host_id, host in self._hosts.items():
-            if host.decoy_active and host.compromise_state != CompromiseState.CLEAN:
+            if (
+                host.decoy_active
+                and self._blue.decoys_work
+                and host.compromise_state != CompromiseState.CLEAN
+            ):
                 # Honeyfile was triggered
                 self._blue.host_observations[host_id].honeyfile_deployed = False
                 host.decoy_active = False
@@ -713,6 +739,11 @@ class NetworkDefenceEnv(gym.Env):
             },
             "reward_breakdown": self._reward_calculator.get_episode_summary(),
         }
+
+    @property
+    def current_attack(self) -> Attack | None:
+        """The designed attack being played, which the defender is never shown."""
+        return self._red.attack if isinstance(self._red, DesignedRed) else None
 
     def get_adjacency(self) -> dict[int, list[int]]:
         """Return the hosts connected to each host."""

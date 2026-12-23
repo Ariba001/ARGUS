@@ -20,24 +20,64 @@ function seededRandom(seed) {
 }
 
 /** The dice for one shift: Red's come from their own stream, so Blue cannot disturb them. */
-function diceForShift(shift, routes) {
+function diceForShift(shift, attack) {
   const red = seededRandom(shift * 2 + 1);
   const blue = seededRandom(shift * 2 + 2);
-  const wait = () => 2 + Math.floor(red() * 2);
-  return { route: routes[Math.floor(red() * routes.length)], wait, roll: blue };
+  const shortest = attack.tricks.includes("fast") ? 1 : 2;
+  return { wait: () => shortest + Math.floor(red() * 2), roll: blue };
+}
+
+/** What the defender remembers about each machine, from its own observations only. */
+class Evidence {
+  constructor(hosts, maxSteps) {
+    this.maxSteps = maxSteps;
+    this.turn = 0;
+    this.hosts = Array.from({ length: hosts }, () => ({
+      misses: 0, found: 0, tripped: 0, bypassed: 0, lastFound: -Infinity, lastCleaned: -Infinity,
+    }));
+  }
+
+  /** Compare what was seen before and after an action; each entry comes from Game.seen(). */
+  update(before, action, after) {
+    this.turn += 1;
+    this.hosts.forEach((memory, host) => {
+      const [wasInfected, , , hadDecoy] = before[host];
+      const [infected, , , hasDecoy] = after[host];
+      if (!wasInfected && infected) {
+        memory.found += 1;
+        memory.lastFound = this.turn;
+        if (hadDecoy && hasDecoy) memory.bypassed = 1;
+      }
+      if (hadDecoy && !hasDecoy) memory.tripped += 1;
+      if (action && ACTIONS[action.kind] === "KILL" && action.host === host && wasInfected) {
+        if (infected) memory.misses += 1;
+        else memory.lastCleaned = this.turn;
+      }
+    });
+  }
+
+  features(host) {
+    const count = (value) => Math.min(value, 4) / 4;
+    const age = (turn) => Math.min((this.turn - turn) / this.maxSteps, 1);
+    const m = this.hosts[host];
+    return [count(m.misses), count(m.found), age(m.lastFound), age(m.lastCleaned), m.bypassed, count(m.tripped)];
+  }
 }
 
 class Game {
   /**
-   * @param data  exported by scripts/export_web_data.py: hosts, routes, reward, chances
-   * @param dice  {route, wait(), roll()}
+   * @param data    exported by scripts/export_web_data.py: hosts, routes, reward, chances
+   * @param attack  {route, tricks}, see designer.js
+   * @param dice    {wait(), roll()}
    */
-  constructor(data, dice) {
+  constructor(data, attack, dice) {
     this.data = data;
+    this.attack = attack;
     this.dice = dice;
+    this.route = attack.route; // Changes if a rerouting attacker is blocked
     this.n = data.hosts.length;
-    this.entry = dice.route[0];
-    this.crown = dice.route[dice.route.length - 1];
+    this.entry = attack.route[0];
+    this.crown = attack.route[attack.route.length - 1];
     this.turn = 0;
     this.score = 0;
     this.over = false;
@@ -63,6 +103,11 @@ class Game {
 
     this.detected = new Set(); // Compromises already rewarded
     this.restoreBilled = new Set();
+    this.evidence = new Evidence(this.n, data.maxSteps);
+  }
+
+  has(trick) {
+    return this.attack.tricks.includes(trick);
   }
 
   perHost(value) {
@@ -70,7 +115,7 @@ class Game {
   }
 
   get redHost() {
-    return this.dice.route[this.position];
+    return this.route[this.position];
   }
 
   /** Is this action allowed? Kind is an index into ACTIONS. */
@@ -88,6 +133,7 @@ class Game {
     this.turn += 1;
     const events = [];
     const before = this.availability.slice();
+    const seenBefore = this.view();
     const turnScore = { value: 0 };
 
     this.actBlue(action, events, turnScore);
@@ -95,6 +141,7 @@ class Game {
     this.actRed(events);
     this.updateSight(events);
     this.scoreTurn(action, before, turnScore);
+    this.evidence.update(seenBefore, action, this.view());
 
     if (this.compromised[this.crown]) this.over = true;
     else if (this.turn >= this.data.maxSteps) this.over = this.won = true;
@@ -146,7 +193,7 @@ class Game {
       this.decoyShown[host] = this.decoyListening[host] = this.decoyArmed[host] = true;
     } else if (name === "KILL") {
       if (!infected) falseAlarm = true;
-      else if (this.dice.roll() < chances.kill) {
+      else if (this.dice.roll() < (this.has("rooted") ? 0 : chances.kill)) {
         event.hit = true;
         this.compromised[host] = this.seenCompromised[host] = false;
         this.alert[host] = 0;
@@ -188,16 +235,34 @@ class Game {
     if (this.turn < this.nextMove) return;
     this.nextMove = this.turn + this.dice.wait();
 
-    const to = this.dice.route[this.position + 1];
+    const to = this.route[this.position + 1];
     const trapped = this.position > 0 && this.availability[from] === ISOLATED;
     if (trapped || this.availability[to] === ISOLATED) {
       this.contained = true;
       events.push({ type: "blocked", from, to });
+      if (this.has("rerouting")) this.reroute(events);
       return;
     }
     this.compromised[to] = true;
     this.position += 1;
     events.push({ type: "moved", from, to });
+    if (this.has("decoy_wise") && this.decoyArmed[to]) events.push({ type: "sidestepped", host: to });
+  }
+
+  /** Continue from here along an open route, or start again from the entry point. */
+  reroute(events) {
+    const from = this.redHost;
+    const isOpen = (host) => host === this.entry || this.availability[host] !== ISOLATED;
+    for (const start of [from, this.entry]) {
+      for (const route of this.data.routes) {
+        const at = route.indexOf(start);
+        if (at < 0 || !route.slice(at).every(isOpen)) continue;
+        this.route = route;
+        this.position = at;
+        events.push({ type: "rerouted", from, to: start });
+        return;
+      }
+    }
   }
 
   updateSight(events) {
@@ -217,7 +282,7 @@ class Game {
           this.alert[host] = 0;
         }
       }
-      if (this.decoyListening[host] && infected && this.dice.roll() < chances.decoy) {
+      if (this.decoyListening[host] && !this.has("decoy_wise") && infected && this.dice.roll() < chances.decoy) {
         this.seenCompromised[host] = true;
         this.alert[host] = 3;
         this.decoyListening[host] = false;
@@ -225,7 +290,7 @@ class Game {
       }
     }
     for (let host = 0; host < this.n; host++) {
-      if (!this.decoyArmed[host] || !this.compromised[host]) continue;
+      if (!this.decoyArmed[host] || !this.compromised[host] || this.has("decoy_wise")) continue;
       this.decoyArmed[host] = this.decoyShown[host] = false;
       this.pendingDetections.push(["decoy", host]);
     }
@@ -271,8 +336,12 @@ class Game {
       this.decoyShown[host] ? 1 : 0,
     ];
   }
+
+  view() {
+    return this.availability.map((_, host) => this.seen(host));
+  }
 }
 
 if (typeof module !== "undefined") {
-  module.exports = { ACTIONS, ISOLATED, ONLINE, RESTORING, Game, diceForShift, seededRandom };
+  module.exports = { ACTIONS, Evidence, ISOLATED, ONLINE, RESTORING, Game, diceForShift, seededRandom };
 }

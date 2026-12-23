@@ -20,14 +20,14 @@ class Teacher(Protocol):
 
 def collect_demonstrations(
     env: NetworkDefenceEnv, teacher: Teacher, episodes: int, seed: int, gamma: float
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Play ``episodes`` with the teacher.
 
     Returns:
-        Observations, action masks, the teacher's actions, and the discounted return
-        that followed each step.
+        Observations, action masks, the teacher's actions, the discounted return that
+        followed each step, and attack labels (empty unless the env records history).
     """
-    all_obs, masks, actions, returns = [], [], [], []
+    all_obs, masks, actions, returns, labels = [], [], [], [], []
     for episode in range(episodes):
         obs, _ = env.reset(seed=seed + episode)
         rewards: list[float] = []
@@ -38,6 +38,8 @@ def collect_demonstrations(
             all_obs.append(obs)
             masks.append(mask)
             actions.append(action)
+            if getattr(env, "history", False):
+                labels.append(env.attack_label())
             obs, reward, terminated, truncated, _ = env.step(action)
             rewards.append(reward)
             done = terminated or truncated
@@ -48,7 +50,7 @@ def collect_demonstrations(
             future = reward + gamma * future
             episode_returns.append(future)
         returns.extend(reversed(episode_returns))
-    return np.array(all_obs), np.array(masks), np.array(actions), np.array(returns)
+    return np.array(all_obs), np.array(masks), np.array(actions), np.array(returns), np.array(labels)
 
 
 def imitate(
@@ -73,12 +75,16 @@ def imitate(
     actions = torch.tensor(data[2], dtype=torch.long, device=agent.device)
     returns = torch.tensor(data[3], dtype=torch.float32, device=agent.device)
     returns = returns * agent.config.reward_scale
+    labels = torch.tensor(data[4], dtype=torch.float32, device=agent.device)
 
     for _ in range(epochs):
         for batch in torch.randperm(len(obs), device=agent.device).split(256):
             logits, values = agent.actor_critic(obs[batch], masks[batch])
             loss = F.cross_entropy(logits, actions[batch])
             loss = loss + agent.config.value_loss_coef * F.mse_loss(values.squeeze(-1), returns[batch])
+            if agent.config.decode_attacks:
+                decode_loss = agent.actor_critic.backbone.decode_loss(obs[batch], labels[batch])
+                loss = loss + agent.config.decode_loss_coef * decode_loss
             agent.optimizer.zero_grad()
             loss.backward()
             torch.nn.utils.clip_grad_norm_(

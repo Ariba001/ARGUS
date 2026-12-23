@@ -22,7 +22,7 @@ from torch.distributions import Categorical
 
 from agents.gnn_encoder import GNNActorCritic
 from env.flexible_network import FlexibleNetworkDefenceEnv, TopologyConfig
-from env.graph_observation import GraphObservation, ManyNetworks
+from env.graph_observation import BASE_SIZE, HISTORY_FEATURES, GraphObservation, ManyNetworks
 from env.network import NetworkDefenceEnv
 from env.red_scripted import ATTACK_ROUTES
 
@@ -38,6 +38,10 @@ class PPOConfig:
     gnn_num_layers: int = 3
     # Observe any network in one common layout, map included; use_gnn implies this
     graph_obs: bool = False
+
+    # Remember evidence and learn to guess the attack; needs use_gnn and a designed attacker
+    decode_attacks: bool = False
+    decode_loss_coef: float = 0.2
 
     # PPO hyperparameters
     learning_rate: float = 3e-4
@@ -63,7 +67,9 @@ class PPOConfig:
 
     # Environment
     max_episode_steps: int = 15
-    attacker: str = "scripted"  # "scripted" (fixed path) or "varying"
+    # "scripted" (fixed path), "varying", "designed" (route and tricks), or "new"
+    # (designs kept out of training)
+    attacker: str = "scripted"
     observe_progress: bool = False  # Also observe elapsed time and monitored hosts
     demo_episodes: int = 0  # HoneyfileDefender episodes to copy before PPO; 0 = none
     teacher: str = "HoneyfileReact"  # Baseline to copy; see make_baselines
@@ -136,6 +142,7 @@ class ActorCritic(nn.Module):
         use_gnn: bool = False,
         gnn_hidden_dim: int = 64,
         gnn_num_layers: int = 3,
+        decode_attacks: bool = False,
     ) -> None:
         super().__init__()
 
@@ -144,7 +151,7 @@ class ActorCritic(nn.Module):
         self.action_dim = action_dim
 
         if use_gnn:
-            self.backbone = GNNActorCritic(hidden_dim=gnn_hidden_dim, num_layers=gnn_num_layers)
+            self.backbone = GNNActorCritic(gnn_hidden_dim, gnn_num_layers, decode_attacks)
             # No separate heads needed - GNNActorCritic includes them
             self.policy_head = None
             self.value_head = None
@@ -261,6 +268,7 @@ class RolloutBuffer:
     values: list[float]
     dones: list[bool]
     action_masks: list[np.ndarray | None]
+    attack_labels: list[np.ndarray]  # Only filled when decoding attacks
 
     def __init__(self) -> None:
         self.obs = []
@@ -270,6 +278,7 @@ class RolloutBuffer:
         self.values = []
         self.dones = []
         self.action_masks = []
+        self.attack_labels = []
 
     def add(
         self,
@@ -297,6 +306,7 @@ class RolloutBuffer:
         self.values.clear()
         self.dones.clear()
         self.action_masks.clear()
+        self.attack_labels.clear()
 
     def __len__(self) -> int:
         return len(self.obs)
@@ -353,6 +363,7 @@ class PPOAgent:
             use_gnn=self.config.use_gnn,
             gnn_hidden_dim=self.config.gnn_hidden_dim,
             gnn_num_layers=self.config.gnn_num_layers,
+            decode_attacks=self.config.decode_attacks,
         ).to(self.device)
 
         # Optimizer
@@ -481,6 +492,7 @@ class PPOAgent:
 
         # Convert buffer to tensors
         data = self.buffer.to_tensors(self.device)
+        labels = torch.tensor(np.array(self.buffer.attack_labels), dtype=torch.float32, device=self.device)
 
         # Compute advantages and returns
         advantages, returns = self.compute_gae(
@@ -537,10 +549,14 @@ class PPOAgent:
                 entropy_loss = -entropy.mean()
 
                 # Total loss
+                decode_loss = 0.0
+                if self.config.decode_attacks:
+                    decode_loss = self.actor_critic.backbone.decode_loss(mb_obs, labels[mb_indices])
                 loss = (
                     policy_loss
                     + self.config.value_loss_coef * value_loss
                     + self.config.entropy_coef * entropy_loss
+                    + self.config.decode_loss_coef * decode_loss
                 )
 
                 # Optimize
@@ -687,7 +703,7 @@ def make_env(
         env = FlexibleNetworkDefenceEnv(topology_config=TopologyConfig(seed=topology_seed), **settings)
     else:
         raise ValueError(f"Unknown topology: {topology}")
-    return GraphObservation(env) if graph_obs else env
+    return GraphObservation(env, history=cfg.decode_attacks) if graph_obs else env
 
 
 def score_policy(
@@ -878,6 +894,31 @@ class KillDefender(HoneyfileDefender):
         return 0
 
 
+class EvidenceDefender(KillDefender):
+    """Kills Red where it appears, but isolates once kills keep missing.
+
+    It also monitors, because some attackers never touch a honeyfile. Needs the
+    evidence history that ``GraphObservation(history=True)`` adds.
+    """
+
+    def select_action(self, obs: np.ndarray, action_mask: np.ndarray | None = None) -> int:
+        n = self.num_hosts
+        misses = obs[BASE_SIZE :: HISTORY_FEATURES] * 4
+        for host in self.watched:
+            if obs[4 * host] == 0 or obs[4 * host + 1] == 1:
+                continue
+            kill, isolate = 1 + 3 * n + host, 1 + 4 * n + host
+            return isolate if host in self.last_line or misses[host] >= 2 else kill
+        reachable = [h for h in self.watched if obs[4 * h + 1] != 1]
+        for host in reachable:
+            if host in self.decoys and obs[4 * host + 3] == 0:
+                return 1 + 2 * n + host  # DEPLOY_HONEYFILE
+        for host in reachable:
+            if obs[4 * n + 6 * host] == 0:
+                return 1 + host  # MONITOR
+        return 0
+
+
 class RuleBasedSOARDefender:
     """Rule-based SOAR (Security Orchestration, Automation and Response) defender.
 
@@ -986,6 +1027,8 @@ def make_baselines(env: NetworkDefenceEnv, seed: int = 42) -> dict[str, Any]:
         baselines[f"Isolate{name}"] = IsolateHostDefender(host, num_hosts)
     baselines["HoneyfileReact"] = HoneyfileDefender(routes, num_hosts)
     baselines["HoneyfileKill"] = KillDefender(routes, num_hosts)
+    if getattr(env, "history", False):
+        baselines["Evidence"] = EvidenceDefender(routes, num_hosts)
     return baselines
 
 

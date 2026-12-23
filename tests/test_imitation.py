@@ -13,7 +13,7 @@ def test_returns_are_discounted_sums_of_later_rewards() -> None:
     env = make_env(PPOConfig())
     env.reset(seed=0)
     teacher = HoneyfileDefender()
-    _, masks, actions, returns = collect_demonstrations(env, teacher, 1, seed=0, gamma=0.5)
+    _, masks, actions, returns, _ = collect_demonstrations(env, teacher, 1, seed=0, gamma=0.5)
     assert masks[np.arange(len(actions)), actions].all(), "the teacher must play legal moves"
 
     obs, _ = env.reset(seed=0)

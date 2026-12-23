@@ -48,6 +48,7 @@ class Stage {
   /** Show the current state. With `reveal` off, only what the defender has detected. */
   sync(game, reveal) {
     this.reveal = reveal;
+    this.path = reveal ? game.route : null;
     game.compromised.forEach((infected, host) => {
       const seen = game.seenCompromised[host];
       Object.assign(this.hosts[host], {
@@ -126,6 +127,8 @@ class Stage {
     } else if (event.type === "restored") {
       Object.assign(host, { state: 0, infected: false, unseen: false, ticks: 0 });
       await this.say(event.host, "Restored", TEAL);
+    } else if (event.type === "sidestepped") {
+      if (this.reveal) await this.say(event.host, "Ignored the decoy", RED);
     } else if (this.reveal && event.from !== undefined) {
       await this.playRed(event);
     }
@@ -204,6 +207,9 @@ class Stage {
       this.burst(near.x + 24, near.y - 40, GOLD, 70, 18);
       this.say(from, "Blocked!", GOLD);
       await this.move(this.wraith, start, 420, 24);
+    } else if (type === "rerouted") {
+      this.say(to, "New path!", RED);
+      await this.move(this.wraith, end, 420, 40);
     } else if (type === "evicted") {
       this.wraith.lean = -0.7;
       await this.move(this.wraith, end, 560, 95);
@@ -224,6 +230,7 @@ class Stage {
     }
     this.room();
     for (const cable of this.cables) this.cable(...cable);
+    if (this.path) this.plannedPath();
     this.hosts.forEach((host, i) => this.host(host, PLACES[i], i));
     this.drawWraith();
     this.drawArgus();
@@ -305,6 +312,24 @@ class Stage {
         c.fill();
       }
     }
+    c.restore();
+  }
+
+  /** Where Wraith means to go, marching red dashes. */
+  plannedPath() {
+    const c = this.ctx;
+    c.save();
+    c.strokeStyle = RED;
+    c.globalAlpha = 0.75;
+    c.lineWidth = 2.5;
+    c.setLineDash([10, 12]);
+    c.lineDashOffset = -this.now * 30;
+    c.beginPath();
+    this.path.forEach((host, i) => {
+      if (i === 0) c.moveTo(PLACES[host].x, PLACES[host].y + 9);
+      else c.lineTo(PLACES[host].x, PLACES[host].y + 9);
+    });
+    c.stroke();
     c.restore();
   }
 
@@ -692,21 +717,33 @@ class Stage {
     this.line(-7, -88 + breath, -7, -79 + breath);
     c.restore();
 
-    // The hundred-eyed shield
+    // Ringed star shield
     c.translate(-20, -44 + breath - lift * 26);
-    c.fillStyle = "#123a5c";
-    c.strokeStyle = GOLD;
-    c.lineWidth = 3;
-    c.beginPath();
-    c.arc(0, 0, 25, 0, 7);
-    c.fill();
-    c.stroke();
-    for (let i = 0; i < 7; i++) {
-      const a = (i / 7) * Math.PI * 2 + 0.3;
-      const blink = (this.now * 0.7 + i * 0.37) % 2.4 < 0.12 && this.now > 0 ? 0.1 : 0.95;
-      this.eye(Math.cos(a) * 17, Math.sin(a) * 17, 5.5, TEAL, blink);
+    c.lineWidth = 1.5;
+    c.strokeStyle = "#0a1020";
+    for (const [radius, colour] of [[28, "#d02a3c"], [22.5, "#eef2f8"], [17, "#d02a3c"], [11.5, "#2456b8"]]) {
+      c.fillStyle = colour;
+      c.beginPath();
+      c.arc(0, 0, radius, 0, 7);
+      c.fill();
+      c.stroke();
     }
-    this.eye(0, 0, 9, GOLD, 1);
+    c.fillStyle = "#eef2f8";
+    c.beginPath();
+    for (let i = 0; i < 10; i++) {
+      const a = (i * Math.PI) / 5 - Math.PI / 2;
+      const r = i % 2 ? 4 : 10;
+      c.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+    }
+    c.closePath();
+    c.fill();
+    // Light on the metal
+    c.fillStyle = "rgb(255 255 255 / 20%)";
+    c.beginPath();
+    c.moveTo(0, 0);
+    c.arc(0, 0, 27, -2.5, -1.8);
+    c.closePath();
+    c.fill();
     c.restore();
   }
 }

@@ -20,13 +20,14 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from agents.gnn_encoder import GNNActorCritic
 from agents.ppo_agent import PPOAgent, PPOConfig, make_env
+from env.attacks import TRICKS
 from env.blue_actions import BLUE_ACTION_DEFINITIONS, BlueActionType, SimulatedBlue
 from env.network import NUM_HOSTS
 from env.reward import RewardConfig, load_reward_config
 
 OUTPUT = Path(__file__).parent.parent / "web" / "data.js"
 PREFIX = "const GAME_DATA = "
-GNN_CONFIG = PPOConfig(device="cpu", attacker="varying", use_gnn=True)
+GNN_CONFIG = PPOConfig(device="cpu", attacker="designed", use_gnn=True, decode_attacks=True)
 
 
 def reward_numbers(r: RewardConfig) -> dict[str, Any]:
@@ -81,6 +82,7 @@ def build_data(network: GNNActorCritic) -> dict[str, Any]:
         ],
         "adjacency": [list(adjacency[h]) for h in range(NUM_HOSTS)],
         "routes": env.attack_routes,
+        "tricks": list(TRICKS),
         "chances": {
             "monitor": definitions[BlueActionType.MONITOR]["detection_probability"],
             "scan": blue.scan_detection_prob,
@@ -101,7 +103,7 @@ def build_data(network: GNNActorCritic) -> dict[str, Any]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--checkpoint", required=True, help="Agent trained with --use-gnn")
+    parser.add_argument("--checkpoint", required=True, help="Agent trained with --use-gnn --decode-attacks")
     args = parser.parse_args()
 
     env = make_env(GNN_CONFIG)

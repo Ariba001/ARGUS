@@ -16,6 +16,15 @@ const ACTION_TEXT = {
 };
 const KEYS = ["q", "w", "e", "r", "t", "y"];
 
+const ROUTES = findRoutes(GAME_DATA.adjacency, 0, GAME_DATA.hosts.length - 1);
+const DESIGNS = designAttacks(ROUTES);
+const ROUTE_NAMES = { "0-1-3-4": "Front Door", "0-2-3-4": "Phish", "0-1-2-3-4": "Long March", "0-2-1-3-4": "Double Back" };
+const STARTING_ATTACKS = [
+  [[0, 1, 3, 4], []], [[0, 2, 3, 4], []], [[0, 1, 2, 3, 4], []], [[0, 1, 3, 4], ["fast"]],
+  [[0, 2, 3, 4], ["decoy_wise"]], [[0, 1, 2, 3, 4], ["rooted"]], [[0, 1, 3, 4], ["rerouting"]],
+];
+const STORAGE = "argus-attacks";
+
 // mode: "play" (you), "watch" (the AI) or "replay" (your finished shift, shown again)
 let run = { id: 0 };
 let selected = null;
@@ -25,6 +34,96 @@ let audio = null;
 const label = (host) => PLACES[host].label;
 const describe = (action) =>
   action ? `${ACTION_TEXT[ACTIONS[action.kind]][0]} ${label(action.host).toLowerCase()}` : "Wait";
+
+// ---- Attacks -------------------------------------------------------------- //
+
+const attackName = ({ route, tricks }) =>
+  [...tricks.map((trick) => TRICK_TEXT[trick].word), ROUTE_NAMES[route.join("-")]].join(" ");
+const routeText = (route) => route.map(label).join(" \u2192 ");
+
+/** Attacks seen so far: {attack, origin, stolen, tries}. Kept between visits. */
+function loadLibrary() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORAGE));
+    const known = new Set(DESIGNS.map(attackKey));
+    if (Array.isArray(saved) && saved.length > 0 && saved.every((e) => known.has(attackKey(e.attack)))) return saved;
+  } catch { /* Storage blocked or damaged: start fresh */ }
+  return STARTING_ATTACKS.map(([route, tricks]) => ({ attack: { route, tricks }, origin: "known", stolen: 0, tries: 0 }));
+}
+
+let library = loadLibrary();
+const findEntry = (attack) => library.find((entry) => attackKey(entry.attack) === attackKey(attack));
+
+function recordResult(attack, origin, stolen) {
+  if (!findEntry(attack)) library.push({ attack, origin, stolen: 0, tries: 0 });
+  const entry = findEntry(attack);
+  entry.tries += 1;
+  entry.stolen += stolen ? 1 : 0;
+  try { localStorage.setItem(STORAGE, JSON.stringify(library)); } catch { /* Not kept */ }
+}
+
+/** Wraith's choice for the next shift: half the time something new, once it has a result to build on. */
+function chooseAttack() {
+  if (library.some((entry) => entry.tries > 0) && Math.random() < 0.5) {
+    const idea = inventAttack(library, ROUTES, (attack, i) => aiResult(90000 + i, attack));
+    if (idea) return { attack: idea.attack, origin: "wraith", parent: idea.parent };
+  }
+  const { attack, origin } = library[Math.floor(Math.random() * library.length)];
+  return { attack, origin };
+}
+
+function showAttacks(guess) {
+  const { game, plan } = run;
+  const told = run.reveal || game.over;
+  const watching = run.mode === "watch";
+  const chances = guess && brain.attackChances(game, DESIGNS);
+  const chanceOf = (attack) => (chances ? chances[DESIGNS.findIndex((d) => attackKey(d) === attackKey(attack))] : 0);
+  const actual = attackKey(plan.attack);
+  const rows = library.map((entry) => ({
+    key: attackKey(entry.attack),
+    name: attackName(entry.attack),
+    detail: [routeText(entry.attack.route.slice(1, -1)), ...entry.attack.tricks.map((t) => TRICK_TEXT[t].does)].join("; "),
+    record: entry.tries ? `Stopped ${entry.tries - entry.stolen} of ${entry.tries}` : "",
+    origin: { known: "", wraith: "Invented by Wraith", you: "Designed by you" }[entry.origin],
+    chance: chanceOf(entry.attack),
+  }));
+  const listed = rows.reduce((sum, row) => sum + row.chance, 0);
+  rows.push({
+    key: rows.some((row) => row.key === actual) ? "" : actual,
+    name: "Something new", detail: "An attack not seen before", record: "", origin: "", chance: chances ? 1 - listed : 0,
+  });
+  $("attacks-hint").textContent = watching ? "Bars show which one Argus suspects."
+    : run.mode === "play" && !game.over ? "One of these is under way. Which?" : "The one used is marked.";
+  $("attacks").replaceChildren(...rows.map((row) => {
+    const item = document.createElement("li");
+    const isActual = told && row.key === actual;
+    item.className = isActual ? "actual" : "";
+    const add = (tag, text, className = "") => {
+      const element = document.createElement(tag);
+      element.textContent = text;
+      element.className = className;
+      item.append(element);
+      return element;
+    };
+    add("b", row.name);
+    add("span", watching ? percent(row.chance) : "", "odds");
+    add("small", row.detail);
+    const notes = [isActual && "This is the one", row.origin, row.record].filter(Boolean).join(". ");
+    if (notes) add("small", notes);
+    if (watching) {
+      const fill = document.createElement("i");
+      fill.style.width = `${row.chance * 100}%`;
+      add("div", "", "meter").append(fill);
+    }
+    return item;
+  }));
+}
+
+function showSuspects() {
+  const { tricks } = brain.suspicions(run.game);
+  const likely = GAME_DATA.tricks.filter((_, i) => tricks[i] > 0.5).map((trick) => TRICK_TEXT[trick].does);
+  $("suspects").textContent = likely.length ? `Suspects an attack that ${likely.join(" and ")}.` : "No tricks suspected.";
+}
 
 // ---- Sound ---------------------------------------------------------------- //
 
@@ -91,6 +190,8 @@ function eventText(event) {
       return [`Wraith takes the ${label(event.to).toLowerCase()} (${how})`, "red"];
     }
     case "blocked": return run.reveal ? ["Wraith tries to move and is blocked", "red"] : null;
+    case "sidestepped": return run.reveal ? [`Wraith ignores the decoy on the ${on}`, "red"] : null;
+    case "rerouted": return run.reveal ? [`Wraith picks a new path: ${routeText(run.game.route)}`, "red"] : null;
     case "evicted": return run.reveal ? [`Wraith falls back to the ${label(event.to).toLowerCase()}`, "red"] : null;
     default: return null;
   }
@@ -135,7 +236,10 @@ function refresh() {
     : `Acting on: <b>${label(selected)}</b>`;
 
   $("thoughts").hidden = mode !== "watch";
-  if (mode === "watch" && !game.over && !busy) showThoughts(brain.choices(game).slice(0, 3));
+  if (busy) return; // The panels below change once the turn has played out
+  showAttacks(mode === "watch");
+  if (mode === "watch") showSuspects();
+  if (mode === "watch" && !game.over) showThoughts(brain.choices(game).slice(0, 3));
 }
 
 function showThoughts(moves) {
@@ -154,14 +258,16 @@ function showThoughts(moves) {
 
 // ---- Playing -------------------------------------------------------------- //
 
-const newGame = (shift) => new Game(GAME_DATA, diceForShift(shift, GAME_DATA.routes));
+const newGame = (shift, attack) => new Game(GAME_DATA, attack, diceForShift(shift, attack));
 
-function startRun(mode, shift, recorded = null) {
+/** @param plan {attack, origin, parent}: what Wraith does this shift */
+function startRun(mode, shift, plan, recorded = null) {
   $("start").close();
   $("end").close();
+  $("design").close();
   clearTimeout(run.timer);
   run = {
-    id: run.id + 1, mode, shift, recorded, game: newGame(shift), actions: [],
+    id: run.id + 1, mode, shift, plan, recorded, game: newGame(shift, plan.attack), actions: [],
     reveal: mode === "replay" || (mode === "watch" && $("reveal").checked), paused: false, busy: false,
   };
   if (mode === "replay") $("reveal").checked = true;
@@ -202,6 +308,9 @@ async function takeTurn(action) {
     if (run !== current) return; // Another shift was started meanwhile
   }
   current.busy = false;
+  if (current.game.over && current.mode !== "replay") {
+    recordResult(current.plan.attack, current.plan.origin, !current.game.won);
+  }
   stage.sync(current.game, current.reveal || current.game.over);
   refresh();
   if (current.game.over) finish();
@@ -209,20 +318,29 @@ async function takeTurn(action) {
 }
 
 /** What the AI scores on the same shift, facing the same attacker. */
-function aiResult(shift) {
-  const game = newGame(shift);
+function aiResult(shift, attack) {
+  const game = newGame(shift, attack);
   while (!game.over) game.step(brain.choices(game)[0].action);
   return game;
 }
 
 function finish() {
-  const { game, mode, shift } = run;
+  const { game, mode, shift, plan } = run;
   $("end").classList.toggle("lost", !game.won);
   $("end-title").textContent = game.won ? "The database is safe" : "Wraith got the database";
-  const route = game.dice.route.map(label).join(", then ");
-  $("end-story").textContent = `${game.won ? "The shift ends at turn" : "It fell on turn"} ${game.turn}. Wraith's planned route: ${route}.`;
+  const source = {
+    known: "", you: ", your own design", wraith: plan.parent ? `, invented from ${attackName(plan.parent)}` : ", one of Wraith's inventions",
+  }[plan.origin];
+  $("end-story").textContent = `${game.won ? "You held out for" : "It fell on turn"} ${game.turn}${game.won ? " turns" : ""}. `
+    .replace("You", mode === "watch" ? "Argus" : "You")
+    + `The attack was ${attackName(plan.attack)}${source}: ${routeText(plan.attack.route)}.`;
+  $("end-lessons").replaceChildren(...plan.attack.tricks.map((trick) => {
+    const item = document.createElement("li");
+    item.textContent = `It ${TRICK_TEXT[trick].does}. ${TRICK_TEXT[trick].beat}`;
+    return item;
+  }));
 
-  const ai = mode === "watch" ? null : aiResult(shift);
+  const ai = mode === "watch" ? null : aiResult(shift, plan.attack);
   const rows = [[ai ? "Your score" : "Argus's score", game]];
   if (ai) rows.push(["The AI on this shift", ai]);
   $("end-scores").replaceChildren(...rows.flatMap(([name, result]) => {
@@ -283,11 +401,11 @@ document.addEventListener("keydown", (event) => {
 
 const linkedShift = Number(new URLSearchParams(location.search).get("shift"));
 const firstShift = () => (Number.isInteger(linkedShift) && linkedShift > 0 ? linkedShift : randomShift());
-$("start-play").onclick = () => startRun("play", firstShift());
-$("start-watch").onclick = () => startRun("watch", firstShift());
-$("end-new").onclick = () => startRun(run.mode === "watch" ? "watch" : "play", randomShift());
-$("end-again").onclick = () => startRun("play", run.shift);
-$("end-replay").onclick = () => startRun("replay", run.shift, run.recorded ?? run.actions);
+$("start-play").onclick = () => startRun("play", firstShift(), chooseAttack());
+$("start-watch").onclick = () => startRun("watch", firstShift(), chooseAttack());
+$("end-new").onclick = () => startRun(run.mode === "watch" ? "watch" : "play", randomShift(), chooseAttack());
+$("end-again").onclick = () => startRun("play", run.shift, run.plan);
+$("end-replay").onclick = () => startRun("replay", run.shift, run.plan, run.recorded ?? run.actions);
 $("menu").onclick = () => {
   if (run.game && run.mode !== "play") run.paused = true;
   clearTimeout(run.timer);
@@ -311,5 +429,40 @@ $("reveal").onchange = () => {
   if (!run.busy) stage.sync(run.game, run.reveal);
   else stage.reveal = run.reveal;
   refresh();
+};
+
+// ---- Designing an attack --------------------------------------------------- //
+
+function addOption(parent, type, value, text) {
+  const row = document.createElement("label");
+  const input = document.createElement("input");
+  Object.assign(input, { type, value, name: `design-${type}` });
+  row.append(input, text);
+  parent.append(row);
+}
+ROUTES.forEach((route, i) => addOption($("design-routes"), "radio", i, routeText(route)));
+TRICKS.forEach((trick) => {
+  const { word, does } = TRICK_TEXT[trick];
+  addOption($("design-tricks"), "checkbox", trick, `${word}: ${does}`);
+});
+$("design-routes").querySelector("input").checked = true;
+
+function designedAttack() {
+  const chosen = [...$("design-tricks").querySelectorAll("input:checked")].map((input) => input.value);
+  return { route: ROUTES[$("design-routes").querySelector("input:checked").value], tricks: chosen };
+}
+$("design").onchange = () => {
+  const attack = designedAttack();
+  for (const input of $("design-tricks").querySelectorAll("input")) {
+    input.disabled = !input.checked && attack.tricks.length >= MAX_TRICKS;
+  }
+  $("design-name").textContent = attackName(attack);
+};
+$("design").onchange();
+$("start-design").onclick = () => { $("start").close(); $("design").showModal(); };
+$("design-back").onclick = () => { $("design").close(); $("start").showModal(); };
+$("design-launch").onclick = () => {
+  const attack = designedAttack();
+  startRun("watch", randomShift(), { attack, origin: findEntry(attack)?.origin ?? "you" });
 };
 $("start").showModal();

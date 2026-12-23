@@ -157,6 +157,9 @@ class SimulatedBlue:
         self.num_hosts = num_hosts
         self.false_positive_rate = false_positive_rate
         self.scan_detection_prob = scan_detection_prob
+        # Set by the environment when the attack defeats one of these defences
+        self.kill_works = True
+        self.decoys_work = True
 
         self.host_observations: dict[int, HostObservation] = {}
         self.action_history: list[dict[str, Any]] = []
@@ -441,7 +444,7 @@ class SimulatedBlue:
 
             if true_state in (CompromiseState.EXPLOITED, CompromiseState.ESCALATED):
                 # Success probability based on compromise state
-                success_prob = definition["success_probability"]
+                success_prob = definition["success_probability"] if self.kill_works else 0.0
                 if true_state == CompromiseState.ESCALATED:
                     success_prob *= 0.7  # Harder to kill escalated process
 
@@ -623,6 +626,7 @@ class SimulatedBlue:
         # Honeyfile check: if attacker accessed honeyfile, trigger alert
         if (
             host_id in self.honeyfile_hosts
+            and self.decoys_work
             and true_compromise_state != CompromiseState.CLEAN
             and self.rng.random() < 0.9
         ):  # High detection rate for honeyfile access

@@ -4,6 +4,7 @@
 const path = require("path");
 const web = path.join(__dirname, "..", "web");
 const { Game } = require(path.join(web, "rules.js"));
+const { designAttacks, findRoutes } = require(path.join(web, "designer.js"));
 const { Brain } = require(path.join(web, "ai.js"));
 const data = require(path.join(web, "data.js"));
 
@@ -22,13 +23,15 @@ function snapshot(game) {
     compromised: game.compromised.map(Number),
     red: game.redHost,
     legal: scores[0].map((_, kind) => hosts.map((h) => game.isLegal(kind, h))),
+    evidence: hosts.map((h) => game.evidence.features(h)),
+    decoded: brain.decodeLogits(game),
     logits: [wait, ...scores[0].flatMap((_, kind) => scores.map((s) => s[kind]))],
   };
 }
 
 const episodes = JSON.parse(require("fs").readFileSync(0, "utf8"));
-const results = episodes.map(({ route, waits, rolls, actions }) => {
-  const game = new Game(data, { route, wait: next(waits, "wait"), roll: next(rolls, "roll") });
+const results = episodes.map(({ attack, waits, rolls, actions }) => {
+  const game = new Game(data, attack, { wait: next(waits, "wait"), roll: next(rolls, "roll") });
   const turns = [snapshot(game)];
   for (const action of actions) {
     game.step(action);
@@ -36,4 +39,5 @@ const results = episodes.map(({ route, waits, rolls, actions }) => {
   }
   return { turns, unused: waits.length + rolls.length };
 });
-process.stdout.write(JSON.stringify(results));
+const routes = findRoutes(data.adjacency, 0, data.hosts.length - 1);
+process.stdout.write(JSON.stringify({ results, routes, designs: designAttacks(routes) }));

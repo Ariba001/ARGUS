@@ -19,6 +19,12 @@
   </header>
 
   <main>
+    <section class="attacks" aria-labelledby="attacks-title">
+      <h2 id="attacks-title">Wraith's attacks</h2>
+      <p id="attacks-hint"></p>
+      <ol id="attacks"></ol>
+    </section>
+
     <section class="stage" aria-label="Network map">
       <canvas id="canvas" aria-hidden="true"></canvas>
       <div id="hosts"></div>
@@ -27,6 +33,7 @@
     <aside class="side">
       <section id="thoughts" hidden>
         <h2>What Argus is thinking</h2>
+        <p id="suspects"></p>
         <ol id="choices"></ol>
       </section>
       <section class="log-box">
@@ -53,19 +60,39 @@
     <p>Wraith wants the database. Hold it off for 15 turns while keeping your machines online.</p>
     <ol class="how">
       <li><b>Find it.</b> Wraith is invisible until a decoy, scan or monitor picks it up.</li>
-      <li><b>Kill</b> throws it back a machine, but misses 3 times in 10.</li>
-      <li><b>Isolate</b> always blocks it, but that machine stops earning points.</li>
+      <li><b>Work out the attack.</b> Some ignore decoys, some survive Kill, some go around isolation.</li>
+      <li><b>Answer it.</b> Kill throws it back a machine. Isolate cuts a machine off, but it stops earning points.</li>
     </ol>
     <div class="dialog-buttons">
       <button type="button" id="start-play" class="primary">Defend it yourself</button>
       <button type="button" id="start-watch">Watch the AI</button>
+      <button type="button" id="start-design">Design an attack</button>
     </div>
     <p class="small">A simulation. Nothing here touches a real network.</p>
+  </dialog>
+
+  <dialog id="design">
+    <h2>Design an attack</h2>
+    <p>Pick a path and up to two tricks. Argus isn't told what's coming.</p>
+    <fieldset>
+      <legend>Path to the database</legend>
+      <div id="design-routes"></div>
+    </fieldset>
+    <fieldset>
+      <legend>Tricks</legend>
+      <div id="design-tricks"></div>
+    </fieldset>
+    <p class="design-name">Attack name: <b id="design-name"></b></p>
+    <div class="dialog-buttons">
+      <button type="button" id="design-launch" class="primary">Send it at Argus</button>
+      <button type="button" id="design-back">Back</button>
+    </div>
   </dialog>
 
   <dialog id="end">
     <h2 id="end-title"></h2>
     <p id="end-story"></p>
+    <ul id="end-lessons"></ul>
     <dl id="end-scores"></dl>
     <div class="dialog-buttons">
       <button type="button" id="end-new" class="primary">New shift</button>
@@ -76,6 +103,7 @@
 
   <script src="data.js"></script>
   <script src="rules.js"></script>
+  <script src="designer.js"></script>
   <script src="ai.js"></script>
   <script src="draw.js"></script>
   <script src="main.js"></script>

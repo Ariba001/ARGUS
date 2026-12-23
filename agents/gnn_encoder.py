@@ -15,7 +15,16 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from env.graph_observation import HOST_FEATURES, MAX_HOSTS, NUM_ACTION_TYPES
+from env.attacks import TRICKS
+from env.graph_observation import (
+    BASE_SIZE,
+    HISTORY_FEATURES,
+    HOST_FEATURES,
+    MAX_HOSTS,
+    NUM_ACTION_TYPES,
+)
+
+MAX_ROUTES = 4  # Attack routes the decoder can tell apart
 
 
 class MessagePassing(nn.Module):
@@ -34,11 +43,15 @@ class MessagePassing(nn.Module):
 
 
 class GNNActorCritic(nn.Module):
-    """Actor-critic over the observation built by ``GraphObservation``."""
+    """Actor-critic over the observation built by ``GraphObservation``.
 
-    def __init__(self, hidden_dim: int = 64, num_layers: int = 3) -> None:
+    With ``decode`` it also reads the evidence history and guesses the attack behind it.
+    """
+
+    def __init__(self, hidden_dim: int = 64, num_layers: int = 3, decode: bool = False) -> None:
         super().__init__()
-        self.embed = nn.Linear(HOST_FEATURES + 1, hidden_dim)  # +1 for elapsed time
+        self.history = HISTORY_FEATURES if decode else 0
+        self.embed = nn.Linear(HOST_FEATURES + 1 + self.history, hidden_dim)  # +1 for elapsed time
         self.layers = nn.ModuleList(MessagePassing(hidden_dim) for _ in range(num_layers))
         # Each host is scored with a summary of the whole map beside it
         self.host_actions = nn.Sequential(
@@ -46,18 +59,20 @@ class GNNActorCritic(nn.Module):
         )
         self.noop = nn.Sequential(nn.Linear(2 * hidden_dim, hidden_dim), nn.ReLU(), nn.Linear(hidden_dim, 1))
         self.value = nn.Sequential(nn.Linear(2 * hidden_dim, hidden_dim), nn.ReLU(), nn.Linear(hidden_dim, 1))
+        if decode:
+            self.decoder = nn.Sequential(
+                nn.Linear(2 * hidden_dim, hidden_dim), nn.ReLU(), nn.Linear(hidden_dim, len(TRICKS) + MAX_ROUTES)
+            )
         # Start close to a uniform policy, so early exploration is even
         for head in (self.host_actions, self.noop):
             nn.init.orthogonal_(head[-1].weight, gain=0.01)
             nn.init.zeros_(head[-1].bias)
 
-    def forward(
-        self, obs: torch.Tensor, action_mask: torch.Tensor | None = None
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Return action logits (batch, actions) and state values (batch, 1)."""
+    def encode(self, obs: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return a vector per host (batch, host, hidden) and a summary of the whole map."""
         batch, n = obs.shape[0], MAX_HOSTS
-        status, details, adjacency, present, progress = obs.split(
-            [4 * n, (HOST_FEATURES - 4) * n, n * n, n, 1], dim=-1
+        status, details, adjacency, present, progress, history = obs.split(
+            [4 * n, (HOST_FEATURES - 4) * n, n * n, n, 1, obs.shape[-1] - BASE_SIZE], dim=-1
         )
         adjacency = adjacency.view(batch, n, n)
         present = present.unsqueeze(-1)
@@ -66,6 +81,7 @@ class GNNActorCritic(nn.Module):
                 status.view(batch, n, 4),
                 details.view(batch, n, HOST_FEATURES - 4),
                 progress.unsqueeze(1).expand(batch, n, 1),
+                history.view(batch, n, self.history),
             ],
             dim=-1,
         )
@@ -77,9 +93,26 @@ class GNNActorCritic(nn.Module):
         # Summarise the real hosts only: the average, and the strongest signal
         average = (hosts * present).sum(dim=1) / present.sum(dim=1).clamp(min=1)
         strongest = hosts.masked_fill(present == 0, -1e8).amax(dim=1)
-        summary = torch.cat([average, strongest], dim=-1)
+        return hosts, torch.cat([average, strongest], dim=-1)
 
-        beside = summary.unsqueeze(1).expand(batch, n, summary.shape[-1])
+    def decode_logits(self, summary: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """Guess the attack: logits for each trick (independent) and each route (pick one)."""
+        logits = self.decoder(summary)
+        return logits[:, : len(TRICKS)], logits[:, len(TRICKS) :]
+
+    def decode_loss(self, obs: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
+        """How wrong the guesses are, given labels from ``GraphObservation.attack_label``."""
+        tricks, routes = self.decode_logits(self.encode(obs)[1])
+        return F.binary_cross_entropy_with_logits(tricks, labels[:, :-1]) + F.cross_entropy(
+            routes, labels[:, -1].long()
+        )
+
+    def forward(
+        self, obs: torch.Tensor, action_mask: torch.Tensor | None = None
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return action logits (batch, actions) and state values (batch, 1)."""
+        hosts, summary = self.encode(obs)
+        beside = summary.unsqueeze(1).expand(-1, MAX_HOSTS, -1)
         per_host = self.host_actions(torch.cat([hosts, beside], dim=-1))  # (batch, host, kind)
         # Action ids count through the hosts within each action kind
         logits = torch.cat([self.noop(summary), per_host.transpose(1, 2).flatten(1)], dim=-1)

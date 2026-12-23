@@ -13,6 +13,7 @@ import gymnasium as gym
 import numpy as np
 from gymnasium import spaces
 
+from env.attacks import TRICKS
 from env.flexible_network import FlexibleNetworkDefenceEnv
 from env.network import NetworkDefenceEnv
 
@@ -21,6 +22,61 @@ NUM_ACTION_TYPES = 6
 # Per host: compromise, availability, alert, honeyfile | monitored, crown jewel,
 # entry point, business criticality, hops to the crown jewel, on an attack route
 HOST_FEATURES = 10
+BASE_SIZE = MAX_HOSTS * HOST_FEATURES + MAX_HOSTS**2 + MAX_HOSTS + 1
+# Evidence per host: missed kills, times found, time since found, time since cleaned,
+# decoy bypassed, decoys tripped
+HISTORY_FEATURES = 6
+KILL = 3  # Position among the action kinds
+
+
+class Evidence:
+    """What the defender remembers about each host, from its own observations only."""
+
+    def __init__(self, num_hosts: int, max_steps: int) -> None:
+        self.max_steps = max_steps
+        self.turn = 0
+        self.misses = np.zeros(num_hosts)
+        self.found = np.zeros(num_hosts)
+        self.tripped = np.zeros(num_hosts)
+        self.bypassed = np.zeros(num_hosts)
+        self.last_found = np.full(num_hosts, -np.inf)
+        self.last_cleaned = np.full(num_hosts, -np.inf)
+
+    def update(self, before: np.ndarray, action: tuple[int, int] | None, after: np.ndarray) -> None:
+        """Compare two (hosts, 4) observations, before and after an action (kind, host)."""
+        self.turn += 1
+        newly_found = (before[:, 0] == 0) & (after[:, 0] != 0)
+        had_decoy, has_decoy = before[:, 3] == 1, after[:, 3] == 1
+        self.found += newly_found
+        self.last_found[newly_found] = self.turn
+        self.bypassed[newly_found & had_decoy & has_decoy] = 1
+        self.tripped += had_decoy & ~has_decoy
+        if action is not None and action[0] == KILL and before[action[1], 0] != 0:
+            if after[action[1], 0] != 0:
+                self.misses[action[1]] += 1
+            else:
+                self.last_cleaned[action[1]] = self.turn
+
+    def features(self) -> np.ndarray:
+        """Return (hosts, HISTORY_FEATURES) values between 0 and 1."""
+
+        def count(values: np.ndarray) -> np.ndarray:
+            return np.minimum(values, 4) / 4
+
+        def age(when: np.ndarray) -> np.ndarray:
+            return np.minimum((self.turn - when) / self.max_steps, 1)
+
+        return np.stack(
+            [
+                count(self.misses),
+                count(self.found),
+                age(self.last_found),
+                age(self.last_cleaned),
+                self.bypassed,
+                count(self.tripped),
+            ],
+            axis=1,
+        )
 
 
 class GraphObservation(gym.Wrapper):
@@ -32,13 +88,17 @@ class GraphObservation(gym.Wrapper):
         - ``MAX_HOSTS * MAX_HOSTS``: 1 where two hosts are connected
         - ``MAX_HOSTS``: 1 for real hosts, 0 for padding
         - 1: fraction of the episode that has passed
+        - with ``history``, ``MAX_HOSTS * HISTORY_FEATURES``: see :class:`Evidence`
 
     Action ids follow the usual formula with ``MAX_HOSTS`` hosts. Actions on padding
     hosts are masked out as illegal.
     """
 
-    def __init__(self, env: NetworkDefenceEnv | FlexibleNetworkDefenceEnv) -> None:
+    def __init__(
+        self, env: NetworkDefenceEnv | FlexibleNetworkDefenceEnv, history: bool = False
+    ) -> None:
         super().__init__(env)
+        self.history = history
         if not env.observe_progress:
             raise ValueError("GraphObservation needs an environment with observe_progress=True")
         self.crown_jewel_host = env.crown_jewel_host
@@ -48,7 +108,7 @@ class GraphObservation(gym.Wrapper):
             raise ValueError(f"At most {MAX_HOSTS} hosts are supported, got {self.num_hosts}")
 
         self.action_space = spaces.Discrete(1 + NUM_ACTION_TYPES * MAX_HOSTS)
-        size = MAX_HOSTS * HOST_FEATURES + MAX_HOSTS**2 + MAX_HOSTS + 1
+        size = BASE_SIZE + (MAX_HOSTS * HISTORY_FEATURES if history else 0)
         self.observation_space = spaces.Box(low=0, high=3, shape=(size,), dtype=np.float32)
         self._map_features, self._adjacency = self._describe_map()
         self._present = (np.arange(MAX_HOSTS) < self.num_hosts).astype(np.float32)
@@ -85,25 +145,37 @@ class GraphObservation(gym.Wrapper):
         status[:n] = obs[: 4 * n].reshape(n, 4)
         monitored = np.zeros((MAX_HOSTS, 1), dtype=np.float32)
         monitored[:n, 0] = obs[4 * n : 5 * n]
-        return np.concatenate([
+        parts = [
             status.ravel(),
             np.hstack([monitored, self._map_features]).ravel(),
             self._adjacency.ravel(),
             self._present,
             obs[-1:],
-        ])
+        ]
+        if self.history:
+            remembered = np.zeros((MAX_HOSTS, HISTORY_FEATURES), dtype=np.float32)
+            remembered[:n] = self._evidence.features()
+            parts.append(remembered.ravel())
+        return np.concatenate(parts)
 
     def reset(self, **kwargs: Any) -> tuple[np.ndarray, dict[str, Any]]:
         obs, info = self.env.reset(**kwargs)
+        self._evidence = Evidence(self.num_hosts, self.env.max_steps)
+        self._last_seen = obs[: 4 * self.num_hosts].reshape(-1, 4)
         return self._pad(obs), info
 
     def step(self, action: int) -> tuple[np.ndarray, float, bool, bool, dict[str, Any]]:
+        target = None
         if action > 0:
             kind, host = divmod(int(action) - 1, MAX_HOSTS)
             if host >= self.num_hosts:
                 raise ValueError(f"Action {action} targets padding host {host}")
+            target = (kind, host)
             action = 1 + kind * self.num_hosts + host
         obs, reward, terminated, truncated, info = self.env.step(int(action))
+        seen = obs[: 4 * self.num_hosts].reshape(-1, 4)
+        self._evidence.update(self._last_seen, target, seen)
+        self._last_seen = seen
         return self._pad(obs), reward, terminated, truncated, info
 
     def get_action_mask(self) -> np.ndarray:
@@ -116,6 +188,12 @@ class GraphObservation(gym.Wrapper):
 
     def get_host_name(self, host_id: int) -> str:
         return self.env.get_host_name(host_id)
+
+    def attack_label(self) -> np.ndarray:
+        """The answer to "which attack is this?": one flag per trick, then the route's index."""
+        attack = self.env.current_attack
+        flags = [attack.has(trick) for trick in TRICKS]
+        return np.array([*flags, self.attack_routes.index(list(attack.route))], dtype=np.float32)
 
 
 class ManyNetworks(gym.Env):

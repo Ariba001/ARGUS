@@ -40,11 +40,14 @@ class Brain {
     return this.linear(`${name}.2`, this.linear(`${name}.0`, input).map(relu));
   }
 
-  /** Score waiting and every action on every host, from what the defender can see. */
-  scores(game) {
+  /** Turn what the defender can see into a vector per host and a summary of the network. */
+  encode(game) {
     const { adjacency, mapFeatures, maxSteps } = this.data;
     let hosts = mapFeatures.map((facts, host) => {
-      const features = [...game.seen(host), game.monitored[host] ? 1 : 0, ...facts, game.turn / maxSteps];
+      const features = [
+        ...game.seen(host), game.monitored[host] ? 1 : 0, ...facts, game.turn / maxSteps,
+        ...game.evidence.features(host),
+      ];
       return this.linear("embed", features).map(relu);
     });
     for (let layer = 0; layer < this.layers; layer++) {
@@ -61,10 +64,42 @@ class Brain {
       ...hosts[0].map((_, i) => average(column(i))),
       ...hosts[0].map((_, i) => Math.max(...column(i))),
     ];
+    return { hosts, summary };
+  }
+
+  /** Score waiting and every action on every host. */
+  scores(game) {
+    const { hosts, summary } = this.encode(game);
     return {
       wait: this.head("noop", summary)[0],
       hosts: hosts.map((h) => this.head("host_actions", [...h, ...summary])), // [host][kind]
     };
+  }
+
+  decodeLogits(game) {
+    return this.head("decoder", this.encode(game).summary);
+  }
+
+  /** Guess the attack from the evidence: a chance per trick and per route. */
+  suspicions(game) {
+    const logits = this.decodeLogits(game);
+    const count = this.data.tricks.length;
+    const tricks = logits.slice(0, count).map((x) => 1 / (1 + Math.exp(-x)));
+    const top = Math.max(...logits.slice(count));
+    const routes = logits.slice(count).map((x) => Math.exp(x - top));
+    const total = routes.reduce((a, b) => a + b, 0);
+    return { tricks, routes: routes.map((x) => x / total) };
+  }
+
+  /** The same guess as a chance for each attack in a list of all possible designs. */
+  attackChances(game, designs) {
+    const { tricks, routes } = this.suspicions(game);
+    const weights = designs.map(({ route, tricks: used }) => this.data.tricks.reduce(
+      (chance, trick, i) => chance * (used.includes(trick) ? tricks[i] : 1 - tricks[i]),
+      routes[this.data.routes.findIndex((r) => r.join() === route.join())],
+    ));
+    const total = weights.reduce((a, b) => a + b, 0);
+    return weights.map((w) => w / total);
   }
 
   /** Legal moves with their probabilities, best first. A null action means wait. */

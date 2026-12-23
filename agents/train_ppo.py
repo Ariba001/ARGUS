@@ -162,6 +162,9 @@ def train(config: PPOConfig, args: argparse.Namespace) -> PPOAgent:
         # Select action
         action, log_prob, value = agent.select_action(obs, action_mask)
 
+        if config.decode_attacks:
+            agent.buffer.attack_labels.append(env.attack_label())
+
         # Step environment
         next_obs, reward, terminated, truncated, info = env.step(action)
         episode_reward += reward
@@ -313,7 +316,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--topology", type=str, default="original",
                        choices=["original", "5-host", "enterprise", "7-host", "random", "many"],
                        help="Network topology to train on")
-    parser.add_argument("--attacker", choices=["scripted", "varying"], default="scripted",
+    parser.add_argument("--attacker", choices=["scripted", "varying", "designed"], default="scripted",
                        help="Fixed path, or random route and timing")
     parser.add_argument("--random-seed", type=int, default=42, help="Seed for random topology generation")
 
