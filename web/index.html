@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ARGUS: Night Shift</title>
+  <meta name="description" content="Defend a small network against a hidden intruder, or watch a trained AI do it.">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="bar">
+    <h1>ARGUS <span id="shift-name"></span></h1>
+    <div class="turns" id="turns" role="img" aria-label="Turn 0 of 15"></div>
+    <p class="score" id="score"></p>
+    <div class="bar-buttons">
+      <button type="button" id="sound" aria-pressed="true">Sound on</button>
+      <button type="button" id="menu">Menu</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="stage" aria-label="Network map">
+      <canvas id="canvas" aria-hidden="true"></canvas>
+      <div id="hosts"></div>
+    </section>
+
+    <aside class="side">
+      <section id="thoughts" hidden>
+        <h2>What Argus is thinking</h2>
+        <ol id="choices"></ol>
+      </section>
+      <section class="log-box">
+        <h2>Shift log</h2>
+        <ol id="log" aria-live="polite"></ol>
+      </section>
+    </aside>
+
+    <section class="dock" id="play-dock" aria-label="Your actions" hidden>
+      <p id="target"></p>
+      <div class="actions" id="actions"></div>
+    </section>
+
+    <section class="dock watch" id="watch-dock" aria-label="Playback" hidden>
+      <button type="button" id="pause">Pause</button>
+      <button type="button" id="next">Next turn</button>
+      <button type="button" id="speed">Speed 1x</button>
+      <label><input type="checkbox" id="reveal" checked> Show the hidden attacker</label>
+    </section>
+  </main>
+
+  <dialog id="start">
+    <h2>Something is on the network</h2>
+    <p>Wraith wants the database. Hold it off for 15 turns while keeping your machines online.</p>
+    <ol class="how">
+      <li><b>Find it.</b> Wraith is invisible until a decoy, scan or monitor picks it up.</li>
+      <li><b>Kill</b> throws it back a machine, but misses 3 times in 10.</li>
+      <li><b>Isolate</b> always blocks it, but that machine stops earning points.</li>
+    </ol>
+    <div class="dialog-buttons">
+      <button type="button" id="start-play" class="primary">Defend it yourself</button>
+      <button type="button" id="start-watch">Watch the AI</button>
+    </div>
+    <p class="small">A simulation. Nothing here touches a real network.</p>
+  </dialog>
+
+  <dialog id="end">
+    <h2 id="end-title"></h2>
+    <p id="end-story"></p>
+    <dl id="end-scores"></dl>
+    <div class="dialog-buttons">
+      <button type="button" id="end-new" class="primary">New shift</button>
+      <button type="button" id="end-replay">Replay with Wraith revealed</button>
+      <button type="button" id="end-again">Try this shift again</button>
+    </div>
+  </dialog>
+
+  <script src="data.js"></script>
+  <script src="rules.js"></script>
+  <script src="ai.js"></script>
+  <script src="draw.js"></script>
+  <script src="main.js"></script>
+</body>
+</html>

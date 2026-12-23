@@ -13,7 +13,7 @@ import networkx as nx
 import numpy as np
 from gymnasium import spaces
 
-from env.blue_actions import BlueActionResult, BlueActionType, SimulatedBlue
+from env.blue_actions import CLEANING_ACTIONS, BlueActionResult, BlueActionType, SimulatedBlue
 from env.graph import build_network, get_host
 from env.models.host import AvailabilityStatus, CompromiseState, Host, OSType
 from env.red_actions import SimulatedRed
@@ -442,6 +442,8 @@ class FlexibleNetworkDefenceEnv(gym.Env):
         true_states = {h_id: h.compromise_state for h_id, h in self._hosts.items()}
 
         try:
+            if target_host == self._entry_point_host and action_type in CLEANING_ACTIONS:
+                raise ValueError("Red's entry point cannot be cleaned")
             result = self._blue.execute_action(
                 action_type=action_type,
                 target_host_id=target_host,
@@ -697,6 +699,10 @@ class FlexibleNetworkDefenceEnv(gym.Env):
                     action_type == BlueActionType.ISOLATE_HOST
                     and target_host == self._crown_jewel_host
                 ):
+                    can_execute = False
+
+                # Red attacks from its entry point, which Blue does not control
+                if target_host == self._entry_point_host and action_type in CLEANING_ACTIONS:
                     can_execute = False
 
                 mask[action_idx] = can_execute

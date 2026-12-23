@@ -66,6 +66,7 @@ class PPOConfig:
     attacker: str = "scripted"  # "scripted" (fixed path) or "varying"
     observe_progress: bool = False  # Also observe elapsed time and monitored hosts
     demo_episodes: int = 0  # HoneyfileDefender episodes to copy before PPO; 0 = none
+    teacher: str = "HoneyfileReact"  # Baseline to copy; see make_baselines
     seed: int = 42
 
     # Device
@@ -851,6 +852,32 @@ class HoneyfileDefender:
         return 0
 
 
+class KillDefender(HoneyfileDefender):
+    """Find Red with honeyfiles and throw it out, so every host stays online.
+
+    Next to the crown jewel a failed kill could lose the game, so there it isolates.
+    """
+
+    def __init__(self, routes: list[list[int]] = ATTACK_ROUTES, num_hosts: int = 5) -> None:
+        super().__init__(routes, num_hosts)
+        distance = hosts_by_distance(routes)
+        self.last_line = [host for host in self.watched if distance[host] == 1]
+
+    def select_action(self, obs: np.ndarray, action_mask: np.ndarray | None = None) -> int:
+        n = self.num_hosts
+        for host in self.watched:
+            if obs[4 * host] == 0 or obs[4 * host + 1] == 1:
+                continue
+            isolate, kill = 1 + 4 * n + host, 1 + 3 * n + host
+            if host in self.last_line and (action_mask is None or action_mask[isolate]):
+                return isolate
+            return kill
+        for host in self.decoys:
+            if obs[4 * host + 3] == 0 and obs[4 * host + 1] != 1:
+                return 1 + 2 * n + host  # DEPLOY_HONEYFILE
+        return 0
+
+
 class RuleBasedSOARDefender:
     """Rule-based SOAR (Security Orchestration, Automation and Response) defender.
 
@@ -882,7 +909,6 @@ class RuleBasedSOARDefender:
         self,
         obs: np.ndarray,
         action_mask: np.ndarray | None = None,
-        info: dict | None = None,
     ) -> int:
         self.step_count += 1
         n = self.num_hosts
@@ -916,12 +942,11 @@ class RuleBasedSOARDefender:
             if legal and host in compromised_hosts and host not in isolated_hosts:
                 return isolate
 
-        # Priority 2: If escalated/pivotable compromise on any host -> KILL_PROCESS
-        if info:
-            true_compromised = info["compromised"]
-            for host in compromised_hosts:
-                if true_compromised[host] == 1 and host not in isolated_hosts:
-                    return 1 + 3 * n + host  # KILL_MALICIOUS_PROCESS
+        # Priority 2: If any other host looks compromised -> KILL_PROCESS
+        for host in compromised_hosts:
+            kill = 1 + 3 * n + host
+            if host not in isolated_hosts and (action_mask is None or action_mask[kill]):
+                return kill
 
         # Priority 3: Deploy honeyfile on critical hosts if not present
         for host in self.critical_hosts:
@@ -960,6 +985,7 @@ def make_baselines(env: NetworkDefenceEnv, seed: int = 42) -> dict[str, Any]:
         name = env.get_host_name(host).capitalize()
         baselines[f"Isolate{name}"] = IsolateHostDefender(host, num_hosts)
     baselines["HoneyfileReact"] = HoneyfileDefender(routes, num_hosts)
+    baselines["HoneyfileKill"] = KillDefender(routes, num_hosts)
     return baselines
 
 
@@ -975,11 +1001,11 @@ def run_baseline_evaluation(
     """
     results = {}
     for name, defender in make_baselines(env, seed).items():
-        if isinstance(defender, RuleBasedSOARDefender):
-            choose_action = defender.select_action  # Also uses info
-        else:
-            choose_action = lambda obs, mask, info, d=defender: d.select_action(obs, mask)  # noqa: E731
         results[name] = score_policy(
-            choose_action, env, num_episodes, seed, on_reset=getattr(defender, "reset", None)
+            lambda obs, mask, info, d=defender: d.select_action(obs, mask),
+            env,
+            num_episodes,
+            seed,
+            on_reset=getattr(defender, "reset", None),
         )
     return results

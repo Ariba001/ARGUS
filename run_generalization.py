@@ -103,7 +103,7 @@ def test_baselines(episodes: int) -> dict[str, dict[str, dict[str, float]]]:
             )
             for net in maps
         ]
-        for name in ("Random", "DoNothing", "RuleBasedSOAR", "HoneyfileReact"):
+        for name in ("Random", "DoNothing", "RuleBasedSOAR", "HoneyfileReact", "HoneyfileKill"):
             scores.setdefault(name, {})[test_set] = average([m[name] for m in per_map])
         scores.setdefault("Best fixed isolation", {})[test_set] = average([
             max((r for n, r in m.items() if n.startswith("Isolate")), key=lambda r: r["mean_reward"])

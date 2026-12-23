@@ -14,7 +14,7 @@ import gymnasium as gym
 import numpy as np
 from gymnasium import spaces
 
-from env.blue_actions import BlueActionResult, BlueActionType, SimulatedBlue
+from env.blue_actions import CLEANING_ACTIONS, BlueActionResult, BlueActionType, SimulatedBlue
 from env.models.host import AvailabilityStatus, CompromiseState, Host, OSType
 from env.red_actions import SimulatedRed
 from env.red_scripted import ATTACK_ROUTES, ScriptedRed, VaryingRed
@@ -504,6 +504,8 @@ class NetworkDefenceEnv(gym.Env):
         true_states = {h_id: h.compromise_state for h_id, h in self._hosts.items()}
 
         try:
+            if target_host == INTERNET and action_type in CLEANING_ACTIONS:
+                raise ValueError("Red's entry point cannot be cleaned")
             # Execute action through SimulatedBlue
             result = self._blue.execute_action(
                 action_type=action_type,
@@ -773,6 +775,10 @@ class NetworkDefenceEnv(gym.Env):
                     target_host_obj = self._hosts.get(target_host)
                     if target_host_obj and target_host_obj.business_criticality == 5:
                         can_execute = False
+
+                # Red attacks from its entry point, which Blue does not control
+                if target_host == INTERNET and action_type in CLEANING_ACTIONS:
+                    can_execute = False
 
                 mask[action_idx] = can_execute
 

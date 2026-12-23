@@ -65,6 +65,10 @@ class BlueActionResult:
     recovery_ticks_remaining: int = 0
 
 
+# Actions that remove Red from a host
+CLEANING_ACTIONS = (BlueActionType.KILL_MALICIOUS_PROCESS, BlueActionType.RESTORE_FROM_BACKUP)
+
+
 @dataclass
 class BlueActionPrecondition:
     """Conditions required for a Blue action to execute.

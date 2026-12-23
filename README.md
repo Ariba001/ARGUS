@@ -57,8 +57,9 @@ The defender wins by surviving until the time limit. It loses if the crown jewel
 | Attacker routing | Fixed path, or one of three routes with random timing (`--attacker varying`) |
 | Reward scaling | Rewards are multiplied by 0.01 for learning only; reported scores are unscaled |
 | MLP agent | Retrained; see [Results](#results) |
+| Cleaning a host | Kill and Restore now throw Red out of the host it is on; Red's entry point cannot be cleaned |
 | GNN agent | Works on networks it was not trained on; see [Generalization](#generalization-to-unseen-networks) |
-| Browser game | In progress |
+| Browser game | Playable on the 5-host network; its rules and AI are tested against Python turn by turn |
 
 > **Note:** results produced before the environment fixes are **not valid** and should be discarded.
 
@@ -112,7 +113,7 @@ python -m venv .venv
 pip install -r requirements.txt
 ```
 
-**Requirements:** Python 3.10+, PyTorch, PyTorch Geometric, Gymnasium, NetworkX, PyYAML.
+**Requirements:** Python 3.10+, PyTorch, Gymnasium, NetworkX, PyYAML.
 
 ---
 
@@ -248,6 +249,7 @@ All reward coefficients live in `configs/reward.yaml` and can be tuned without c
 | **Rule-Based SOAR** | Hand-written defender rules |
 | **Isolate one host** | Isolates a fixed host on step 1, then waits |
 | **Honeyfile + isolate** | Plants two honeyfiles, then isolates the first host that looks compromised |
+| **Honeyfile + kill** | Keeps honeyfiles armed and kills Red where it appears; isolates only next to the crown jewel |
 
 **Action masking** prevents the agent from choosing illegal actions.
 
@@ -271,6 +273,8 @@ The tests cover:
 | Strategy returns | Do-nothing loses; isolating the key host scores higher |
 | Reward table | A sensible defence beats degenerate strategies |
 | Alternative routing | Isolating one host does not always stop the attacker |
+| Eviction | Cleaning Red's host pushes it back; its entry point cannot be cleaned |
+| Browser game | 140 recorded Python episodes give the same state, reward and AI scores in JavaScript (needs Node.js) |
 
 ---
 
@@ -278,74 +282,88 @@ The tests cover:
 
 A playable browser version lives in `web/`. It is plain HTML, CSS and JavaScript, so it can be hosted free on **GitHub Pages**.
 
-> **Status:** in progress. Rules in `web/` should be checked against the Python environment with recorded test traces.
+Open `web/index.html` in a browser; nothing needs installing.
+
+- **Defend it yourself:** the attacker, Wraith, stays hidden until your decoys, scans or monitors find it. Afterwards you see the AI's score on the same attack, and a replay with Wraith revealed.
+- **Watch the AI:** the trained GNN plays, showing its three most likely moves each turn.
+
+| File | Job |
+|------|-----|
+| `rules.js` | The game rules, mirroring `env/network.py` |
+| `ai.js` | Runs the trained GNN |
+| `draw.js` | Characters and animation; decides nothing |
+| `main.js` | Buttons, turns, log and sound |
+| `data.js` | Generated: network, reward numbers and AI weights |
+
+After changing a rule, a reward or the AI, regenerate the data and run the tests:
+
+```bash
+python scripts/export_web_data.py --checkpoint logs/retrain/seed_3/checkpoints/ppo_final.pt
+python -m pytest tests/test_web_game.py
+```
 
 ---
 
 ## **Results**
 
-5-host network, 15-step episodes. PPO was trained for 100,000 steps on each of seeds 1-5, separately for each attacker. Every row uses the same 300 evaluation episodes (seeds 10000-10299).
+All results use 15-step episodes, the varying attacker, and the same 300 evaluation episodes (seeds 10000-10299) for every row. For PPO, ± is across training seeds. They were measured after the eviction rule was added and Rule-Based SOAR stopped reading hidden information, so they are not comparable with earlier versions of this file.
 
-| Agent | Fixed attacker: reward | Survival | Varying attacker: reward | Survival |
-|-------|------------------------|----------|--------------------------|----------|
-| **PPO + demonstrations + progress observations** | 2017 ± 12 | 0.98 | **2103 ± 7** | 0.99 |
-| PPO + demonstrations | - | - | 2074 ± 0 | 0.99 |
-| PPO + progress observations | - | - | 1555 ± 21 | 1.00 |
-| PPO from scratch (minibatch 64) | **2095 ± 96** | 0.95 | 1374 ± 160 | 0.93 |
-| Honeyfile + isolate (the teacher) | 2002 | 0.98 | 2074 | 0.99 |
-| Isolate workstation on step 1 | 1766 | 1.00 | 1101 | 0.65 |
-| Isolate firewall on step 1 | 1466 | 1.00 | 894 | 0.68 |
-| Isolate server on step 1 | 1316 | 1.00 | 1316 | 1.00 |
-| Rule-Based SOAR | 1133 | 0.99 | 1074 | 0.99 |
-| Random | 410 | 0.40 | 286 | 0.34 |
-| Do-Nothing | 299 | 0.00 | 282 | 0.00 |
+### 5-host network
 
-> **What this shows.** From scratch, PPO settles on isolating the still-clean server early. After copying 500 episodes of the honeyfile defender, it isolates the host Red is actually on. It did not discover that strategy by itself. Its small lead over the teacher comes with the same survival rate, so it reflects extra reward (mainly detections after Red is contained), not a safer defence.
+| Agent | Mean reward | Survival | Hosts online at the end |
+|-------|-------------|----------|-------------------------|
+| **PPO (GNN) taught by honeyfile + kill** (60k steps, 5 seeds) | **2418 ± 10** | 0.97 | 1.00 |
+| PPO (MLP) taught by honeyfile + kill (100k steps, 3 seeds) | 2206 ± 3 | 0.85 | 1.00 |
+| Honeyfile + kill | 2182 | 0.84 | 1.00 |
+| PPO (GNN) taught by honeyfile + isolate (60k steps, 3 seeds) | 2084 ± 8 | 0.99 | 0.80 |
+| Honeyfile + isolate | 2074 | 0.99 | 0.80 |
+| Rule-Based SOAR | 1793 | 1.00 | 0.90 |
+| Isolate server on step 1 | 1316 | 1.00 | 0.80 |
+| Isolate workstation on step 1 | 1101 | 0.65 | 0.80 |
+| Isolate firewall on step 1 | 894 | 0.68 | 0.80 |
+| Random | 415 | 0.44 | 0.63 |
+| Do-Nothing | 282 | 0.00 | 1.00 |
+
+> **What this shows.** Killing keeps every host online but can miss. The GNN improved on its teacher: it loses 3% of episodes instead of 16%. It still loses slightly more often than defenders that isolate. The teacher matters: an agent taught to isolate never switched to killing by itself.
 
 Reproduce the best row with:
 
 ```bash
-python run_retrain_ppo.py --steps 100000 --seeds 1 2 3 4 5 --eval-episodes 300 \
-    --attacker varying --observe-progress --demo-episodes 500
+python run_retrain_ppo.py --steps 60000 --seeds 1 2 3 4 5 --eval-episodes 300 \
+    --attacker varying --use-gnn --demo-episodes 500 --teacher HoneyfileKill
 ```
-
-### Generalization to unseen networks
-
-Each agent trains for 80,000 steps on 100 random networks (varying attacker, 5 seeds) and is then tested without further training. The MLP gets exactly the same observations, map included. Cells show mean reward and survival; ± is across training seeds.
-
-| Agent | 30 new random networks | 7-host enterprise | 5-host original |
-|-------|------------------------|-------------------|-----------------|
-| **PPO (GNN)** | **3100 ± 31**, 1.00 | 2279 ± 41, 1.00 | 1452 ± 46, 1.00 |
-| PPO (MLP) | 1505 ± 173, 0.48 | 2181 ± 65, 1.00 | 255 ± 4, 0.00 |
-| Rule-Based SOAR | 2991, 1.00 | 1615, 0.94 | 1074, 0.99 |
-| Best fixed isolation for each map | 2296, 1.00 | 2216, 1.00 | 1316, 1.00 |
-| Honeyfile + isolate | 2292, 1.00 | 2294, 1.00 | 2074, 0.99 |
-| PPO trained on that map only | - | 2331, 1.00 | 2103, 0.99 |
-
-> **How new are the new networks?** None is identical to a training network, but 19 of the 30 share their wiring with one and differ only in host importance. On 30 networks whose wiring never appeared in training (3 seeds), the GNN scored 3193 with survival 1.00, the MLP 1091 with 0.31, and Rule-Based SOAR 3122.
->
-> **Limits.** The GNN mostly isolates the gateway to the crown jewel early; it does not wait and react, which is why it trails the 5-host specialist. Part of its reward comes from cleaning the entry host, which stops the penalty for a compromised important host but does not stop Red.
-
-Reproduce with `python run_generalization.py`.
 
 ### 7-host enterprise network
 
-Varying attacker, same setup: 100,000 steps, seeds 1-5, 300 shared evaluation episodes. The ± for PPO is across seeds; for the other rows it is across episodes.
-
 | Agent | Mean reward | Survival |
 |-------|-------------|----------|
-| **PPO + progress observations** | **2331 ± 7** | 1.00 |
-| PPO + demonstrations + progress observations | 2310 ± 15 | 1.00 |
-| Honeyfile + isolate (the teacher) | 2294 ± 808 | 1.00 |
-| Isolate app-0 on step 1 | 2216 ± 0 | 1.00 |
-| Rule-Based SOAR | 1615 ± 397 | 0.94 |
-| Isolate user-0 on step 1 | 1328 ± 1393 | 0.52 |
-| Do-Nothing | 353 ± 290 | 0.00 |
-| Random | 245 ± 573 | 0.13 |
+| **PPO (GNN) taught by honeyfile + kill** (60k steps, 3 seeds) | **2869 ± 0** | 0.88 |
+| Honeyfile + kill | 2330 | 1.00 |
+| Rule-Based SOAR | 2303 | 1.00 |
+| Honeyfile + isolate | 2294 | 1.00 |
+| Isolate app-0 on step 1 | 2216 | 1.00 |
+| Isolate user-0 on step 1 | 1328 | 0.52 |
+| Random | 358 | 0.19 |
+| Do-Nothing | 353 | 0.00 |
 
-> Reacting is not always better. Both routes pass through `app-0`, and on the short route Red's first move lands on it. Waiting to react scores about 3060 on the long route but only 1460 on the short one, so isolating `app-0` early is about as good on average and far steadier.
+> **More reward is not the same as safer.** The GNN scores highest but loses the crown jewel in 12% of episodes, which the scripted defenders never do. The reward pays enough for uptime to make that gamble worthwhile.
 
-Reproduce with `python run_retrain_ppo.py --topology enterprise --attacker varying --observe-progress --steps 100000 --seeds 1 2 3 4 5 --eval-episodes 300` (add `--demo-episodes 500` for the second row).
+### Generalization to unseen networks
+
+Each agent trains for 80,000 steps on 100 random networks (5 seeds, no teacher) and is then tested without further training. The MLP gets exactly the same observations, map included. Cells show mean reward and survival.
+
+| Agent | 30 new random networks | 7-host enterprise | 5-host original |
+|-------|------------------------|-------------------|-----------------|
+| Honeyfile + kill | **2407**, 1.00 | 2330, 1.00 | 2182, 0.84 |
+| Rule-Based SOAR | 2402, 1.00 | 2303, 1.00 | 1793, 1.00 |
+| **PPO (GNN)** | 2346 ± 29, 1.00 | 2192 ± 87, 1.00 | 1444 ± 85, 1.00 |
+| Best fixed isolation for each map | 2296, 1.00 | 2216, 1.00 | 1316, 1.00 |
+| Honeyfile + isolate | 2292, 1.00 | 2294, 1.00 | 2074, 0.99 |
+| PPO (MLP) | 1426 ± 210, 0.53 | 2142 ± 336, 0.92 | 1013 ± 652, 0.47 |
+
+> **What this shows.** The GNN transfers to new networks far better than the MLP, but it does not beat the best scripted defenders there. An earlier version did, partly by repeatedly cleaning Red's entry point, which is no longer possible. None of the 30 networks is identical to a training network, but 19 share their wiring with one and differ only in host importance.
+
+Reproduce with `python run_generalization.py`.
 
 Report the **seed**, **number of training steps** and **evaluation episodes** with every result.
 
@@ -355,9 +373,11 @@ Report the **seed**, **number of training steps** and **evaluation episodes** wi
 
 - [x] Retrain MLP agent on the fixed environment
 - [x] Compare against do-nothing and rule-based baselines over several seeds
-- [ ] Per-host action scoring in the GNN
+- [x] Per-host action scoring in the GNN
 - [ ] Harder attackers (multiple routes, adaptive behaviour)
-- [ ] Browser game with replay and playable mode
+- [x] Browser game with replay and playable mode
+- [ ] Browser game on new random networks
+- [ ] Teach the many-networks GNN to react, using demonstrations
 - [ ] Curriculum learning across topologies
 - [ ] Multi-agent training (learning Red and Blue together)
 - [ ] MITRE ATT&CK mapping for actions

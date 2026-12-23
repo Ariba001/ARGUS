@@ -35,7 +35,9 @@ def train_one(seed: int, args: argparse.Namespace) -> dict[str, float]:
         entropy_coef=0.01,
         minibatch_size=256,
         demo_episodes=args.demo_episodes,
+        teacher=args.teacher,
         observe_progress=args.observe_progress,
+        use_gnn=args.use_gnn,
         gamma=0.99,
         gae_lambda=0.95,
         device=args.device,
@@ -75,7 +77,10 @@ def main() -> None:
     parser.add_argument("--topology", choices=["original", "enterprise", "random"], default="original")
     parser.add_argument("--topology-seed", type=int, default=42, help="Which random network to use")
     parser.add_argument("--demo-episodes", type=int, default=0,
-                        help="Copy the honeyfile defender for this many episodes before PPO")
+                        help="Copy the teacher for this many episodes before PPO")
+    parser.add_argument("--teacher", choices=["HoneyfileReact", "HoneyfileKill"],
+                        default="HoneyfileReact", help="Defender to copy")
+    parser.add_argument("--use-gnn", action="store_true", help="Train the graph network")
     parser.add_argument("--observe-progress", action="store_true",
                         help="Also observe elapsed time and monitored hosts")
     parser.add_argument("--device", default="cpu", choices=["auto", "cpu", "cuda"])
@@ -113,6 +118,8 @@ def main() -> None:
         "topology": args.topology,
         "topology_seed": args.topology_seed,
         "demo_episodes": args.demo_episodes,
+        "teacher": args.teacher,
+        "use_gnn": args.use_gnn,
         "observe_progress": args.observe_progress,
         "eval_episodes": args.eval_episodes,
         "eval_seed": FINAL_EVAL_SEED,

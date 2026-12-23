@@ -6,6 +6,7 @@ Red follows a fixed attack path through the network:
 Each step, Red attempts to move to the next host on the path.
 If the next host is isolated, or the host Red is on is isolated (entry
 point excepted), Red is blocked and stays put.
+If Blue cleans the host Red is on, Red falls back to the last host it still holds.
 Otherwise, Red compromises the host and advances.
 
 Red is fully deterministic — no randomness involved.
@@ -45,6 +46,7 @@ class ScriptedRed:
         advance_every: Number of steps between Red advances (default 2 to slow Red down).
         last_move_blocked: True if Red tried to advance on the latest step and
                            isolation stopped it (False when Red was just waiting).
+        evicted: True if Blue cleaned Red's host and Red fell back on the latest step.
         _step_count: Internal step counter.
     """
 
@@ -52,6 +54,7 @@ class ScriptedRed:
     position_idx: int = 0
     advance_every: int = 2
     last_move_blocked: bool = field(default=False, init=False)
+    evicted: bool = field(default=False, init=False)
     _step_count: int = field(default=0, init=False)
 
     # ------------------------------------------------------------------ #
@@ -81,6 +84,14 @@ class ScriptedRed:
         self._step_count += 1
         self.last_move_blocked = False
 
+        self.evicted = self.position_idx > 0 and not compromised[self.current_host]
+        if self.evicted:
+            # Falling back takes Red's whole turn. The entry point is always held.
+            while self.position_idx > 0 and not compromised[self.current_host]:
+                self.position_idx -= 1
+            self._restart_wait()
+            return self.current_host
+
         if not self._ready_to_advance():
             return self.current_host
 
@@ -108,10 +119,14 @@ class ScriptedRed:
         """True on the steps when Red tries to move: every ``advance_every`` steps."""
         return self._step_count % self.advance_every == 0
 
+    def _restart_wait(self) -> None:
+        """Called when Red is evicted; the scripted attacker keeps its fixed rhythm."""
+
     def reset(self) -> None:
         """Reset Red to the start of the attack path."""
         self.position_idx = 0
         self.last_move_blocked = False
+        self.evicted = False
         self._step_count = 0
 
     @property
@@ -140,5 +155,8 @@ class VaryingRed(ScriptedRed):
     def _ready_to_advance(self) -> bool:
         if self._step_count < self._next_advance:
             return False
-        self._next_advance = self._step_count + self._draw_wait()
+        self._restart_wait()
         return True
+
+    def _restart_wait(self) -> None:
+        self._next_advance = self._step_count + self._draw_wait()

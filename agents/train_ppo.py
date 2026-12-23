@@ -118,7 +118,7 @@ def train(config: PPOConfig, args: argparse.Namespace) -> PPOAgent:
         agreement = imitate(
             agent,
             env,
-            make_baselines(env)["HoneyfileReact"],
+            make_baselines(env)[config.teacher],
             config.demo_episodes,
             seed=DEMO_SEED_OFFSET + TRAIN_SEED_OFFSET * config.seed,
         )
