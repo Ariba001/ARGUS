@@ -51,6 +51,9 @@ class PPOConfig:
     value_loss_coef: float = 0.5
     entropy_coef: float = 0.01
     max_grad_norm: float = 0.5
+    # Rewards are multiplied by this for learning only. Unscaled returns reach the
+    # thousands, and their value loss drowns the policy gradient in the shared network.
+    reward_scale: float = 0.01
 
     # Training loop
     num_steps: int = 2048  # Steps per rollout
@@ -64,6 +67,7 @@ class PPOConfig:
 
     # Environment
     max_episode_steps: int = 15
+    attacker: str = "scripted"  # "scripted" (fixed path) or "varying"
     seed: int = 42
 
     # Device
@@ -491,7 +495,7 @@ class PPOAgent:
 
         # Compute advantages and returns
         advantages, returns = self.compute_gae(
-            data["rewards"], data["values"], data["dones"], next_value
+            data["rewards"] * self.config.reward_scale, data["values"], data["dones"], next_value
         )
 
         # Normalize advantages
@@ -658,6 +662,7 @@ def make_env(config: PPOConfig | None = None, seed: int | None = None) -> Networ
         max_steps=cfg.max_episode_steps,
         blue_seed=env_seed,
         red_seed=env_seed + 1 if env_seed is not None else None,
+        attacker=cfg.attacker,
     )
 
 
@@ -795,6 +800,25 @@ class IsolateHostDefender:
         return 21 + self.host if self.step_count == 1 else 0
 
 
+class HoneyfileDefender:
+    """Hand-written defence that reacts to where Red is.
+
+    Plant honeyfiles on the firewall and workstation, wait, then isolate the first
+    host that looks compromised.
+    """
+
+    def select_action(self, obs: np.ndarray, action_mask: np.ndarray | None = None) -> int:
+        if any(obs[4 * host + 1] == 1 for host in (1, 2, 3)):
+            return 0  # Something is isolated already: hold
+        for host in (3, 1, 2):
+            if obs[4 * host] != 0:
+                return 21 + host  # ISOLATE_HOST
+        for host in (1, 2):
+            if obs[4 * host + 3] == 0:
+                return 11 + host  # DEPLOY_HONEYFILE
+        return 0
+
+
 class RuleBasedSOARDefender:
     """Rule-based SOAR (Security Orchestration, Automation and Response) defender.
 
@@ -902,6 +926,8 @@ def run_baseline_evaluation(
         "RuleBasedSOAR": RuleBasedSOARDefender(seed=seed),
         "IsolateServer": IsolateHostDefender(host=3),
         "IsolateWorkstation": IsolateHostDefender(host=2),
+        "IsolateFirewall": IsolateHostDefender(host=1),
+        "HoneyfileReact": HoneyfileDefender(),
     }
 
     results = {}

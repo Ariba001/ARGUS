@@ -282,6 +282,7 @@ class MultiObjectiveReward:
         self._previous_compromise_states: dict[int, CompromiseState] = {}
         self._previous_availability_states: dict[int, AvailabilityStatus] = {}
         self._restoration_start_tick: dict[int, int] = {}
+        self._detected_hosts: set[int] = set()  # Compromises already rewarded
         self._honeyfile_triggered_this_step: set[int] = set()
         self._detections_this_step: list[dict[str, Any]] = []
         self._containments_this_step: list[dict[str, Any]] = []
@@ -299,6 +300,7 @@ class MultiObjectiveReward:
         self._previous_compromise_states = {}
         self._previous_availability_states = {}
         self._restoration_start_tick = {}
+        self._detected_hosts = set()
         self._honeyfile_triggered_this_step = set()
         self._detections_this_step = []
         self._containments_this_step = []
@@ -521,6 +523,12 @@ class MultiObjectiveReward:
                 host_id = detection["host_id"]
                 host = hosts.get(host_id)
 
+                # Finding the same compromise again is not new information
+                if det_type != "kill_process":
+                    if host_id in self._detected_hosts:
+                        continue
+                    self._detected_hosts.add(host_id)
+
                 if det_type == "monitor":
                     breakdown.detection_containment += (
                         self.config.monitor_detection_reward
@@ -547,6 +555,11 @@ class MultiObjectiveReward:
                     breakdown.events.append(
                         f"KILL_MALICIOUS_PROCESS success on {host.hostname if host else host_id}: +{self.config.kill_process_success_reward:.1f}"
                     )
+
+            # A cleaned host can be compromised, and detected, again
+            self._detected_hosts -= {
+                h_id for h_id, h in hosts.items() if h.compromise_state == CompromiseState.CLEAN
+            }
 
             # Containment rewards
             for containment in self._containments_this_step:
@@ -624,6 +637,9 @@ class MultiObjectiveReward:
                         f"Restoration downtime for {host.hostname} (tick "
                         f"{step_count - self._restoration_start_tick[host_id]}): {penalty:.1f}"
                     )
+                    if host.availability_status != AvailabilityStatus.DEGRADED:
+                        # Finished or interrupted: this was the last tick to pay for
+                        del self._restoration_start_tick[host_id]
 
                 # Check for restoration completion
                 if (
@@ -641,12 +657,12 @@ class MultiObjectiveReward:
                         f"+{self.config.restoration_downtime_completion_bonus:.1f}"
                     )
 
-                # Check for failed restoration (went from DEGRADED to ISOLATED or still compromised)
+                # Check for interrupted restoration (went from DEGRADED to ISOLATED)
                 if (
                     host_id in self._previous_availability_states
                     and self._previous_availability_states[host_id]
                     == AvailabilityStatus.DEGRADED
-                    and host.availability_status != AvailabilityStatus.ONLINE
+                    and host.availability_status == AvailabilityStatus.ISOLATED
                 ):
                     breakdown.restoration_downtime += (
                         self.config.restoration_downtime_failed_penalty

@@ -71,6 +71,7 @@ def save_config(log_dir: Path, config: PPOConfig, args: argparse.Namespace) -> N
             "value_loss_coef": config.value_loss_coef,
             "entropy_coef": config.entropy_coef,
             "max_grad_norm": config.max_grad_norm,
+            "reward_scale": config.reward_scale,
             "num_steps": config.num_steps,
             "num_epochs": config.num_epochs,
             "minibatch_size": config.minibatch_size,
@@ -231,11 +232,6 @@ def train(config: PPOConfig, args: argparse.Namespace) -> PPOAgent:
 
             log_metrics(log_file, step, eval_metrics, "eval_")
 
-            # Also run baselines for comparison
-            baseline_results = run_baseline_evaluation(env, num_episodes=args.eval_episodes, seed=config.seed)
-            for name, metrics in baseline_results.items():
-                log_metrics(log_file, step, metrics, f"baseline_{name}_")
-
         # Checkpoint
         if step % config.checkpoint_interval == 0:
             checkpoint_path = log_dir / "checkpoints" / f"ppo_step_{step}.pt"
@@ -309,6 +305,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--topology", type=str, default="original",
                        choices=["original", "5-host", "enterprise", "7-host", "random"],
                        help="Network topology to train on")
+    parser.add_argument("--attacker", choices=["scripted", "varying"], default="scripted",
+                       help="Attacker on the 5-host network: fixed path, or random route and timing")
     parser.add_argument("--random-seed", type=int, default=42, help="Seed for random topology generation")
 
     # GNN arguments
@@ -338,6 +336,7 @@ def main() -> None:
         num_epochs=args.num_epochs,
         minibatch_size=args.minibatch_size,
         max_episode_steps=args.max_episode_steps,
+        attacker=args.attacker,
         seed=args.seed,
         device=args.device,
         log_interval=100,

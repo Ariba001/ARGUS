@@ -1,11 +1,16 @@
 """Train PPO on the 5-host network with one or more seeds and summarise the results.
 
 Example:
-    python run_retrain_ppo.py --steps 50000 --seeds 1 2 3 4 5
+    python run_retrain_ppo.py --steps 50000 --seeds 1 2 3 4 5 --attacker varying
+
+Seeds train in parallel, one CPU core each.
 """
 
 import argparse
 import json
+import multiprocessing
+import os
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -20,6 +25,7 @@ FINAL_EVAL_SEED = 10_000
 
 def train_one(seed: int, args: argparse.Namespace) -> dict[str, float]:
     """Train one agent and return its metrics on the shared evaluation episodes."""
+    torch.set_num_threads(1)
     np.random.seed(seed)
     torch.manual_seed(seed)
 
@@ -31,6 +37,7 @@ def train_one(seed: int, args: argparse.Namespace) -> dict[str, float]:
         gae_lambda=0.95,
         device=args.device,
         max_episode_steps=15,
+        attacker=args.attacker,
         seed=seed,
         log_interval=1000,
         checkpoint_interval=10000,
@@ -58,13 +65,17 @@ def main() -> None:
     parser.add_argument("--steps", type=int, default=50000, help="Training steps per seed")
     parser.add_argument("--seeds", type=int, nargs="+", default=[42], help="Training seeds")
     parser.add_argument("--eval-episodes", type=int, default=100, help="Final evaluation episodes")
+    parser.add_argument("--attacker", choices=["scripted", "varying"], default="scripted")
     parser.add_argument("--device", default="cpu", choices=["auto", "cpu", "cuda"])
     parser.add_argument("--output_dir", type=str, default="logs/retrain", help="Output directory")
     args = parser.parse_args()
 
-    ppo = {seed: train_one(seed, args) for seed in args.seeds}
+    workers = min(len(args.seeds), os.cpu_count() or 1)
+    context = multiprocessing.get_context("spawn")
+    with ProcessPoolExecutor(workers, mp_context=context) as pool:
+        ppo = dict(zip(args.seeds, pool.map(train_one, args.seeds, [args] * len(args.seeds))))
     baselines = run_baseline_evaluation(
-        make_env(PPOConfig(max_episode_steps=15)),
+        make_env(PPOConfig(max_episode_steps=15, attacker=args.attacker)),
         num_episodes=args.eval_episodes,
         seed=FINAL_EVAL_SEED,
     )
@@ -82,6 +93,7 @@ def main() -> None:
     summary_path = Path(args.output_dir) / "summary.json"
     summary = {
         "steps": args.steps,
+        "attacker": args.attacker,
         "eval_episodes": args.eval_episodes,
         "eval_seed": FINAL_EVAL_SEED,
         "ppo": ppo,

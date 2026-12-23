@@ -17,7 +17,7 @@ from gymnasium import spaces
 from env.blue_actions import BlueActionResult, BlueActionType, SimulatedBlue
 from env.models.host import AvailabilityStatus, CompromiseState, Host, OSType
 from env.red_actions import SimulatedRed
-from env.red_scripted import ScriptedRed
+from env.red_scripted import ScriptedRed, VaryingRed
 from env.reward import MultiObjectiveReward, RewardConfig, load_reward_config
 
 # -------------------------------------------------------------------- #
@@ -42,10 +42,10 @@ SUBNETS: dict[int, list[int]] = {
 
 # Adjacency list (undirected — used for Blue visibility / future use)
 ADJACENCY: dict[int, list[int]] = {
-    INTERNET: [FIREWALL],
+    INTERNET: [FIREWALL, WORKSTATION],  # WORKSTATION: reached by phishing
     FIREWALL: [INTERNET, WORKSTATION, SERVER],
-    WORKSTATION: [FIREWALL],
-    SERVER: [FIREWALL, DB],
+    WORKSTATION: [INTERNET, FIREWALL, SERVER],
+    SERVER: [FIREWALL, WORKSTATION, DB],
     DB: [SERVER],
 }
 
@@ -145,8 +145,13 @@ class NetworkDefenceEnv(gym.Env):
         use_scripted_red: bool = True,
         red_seed: int = 42,
         blue_seed: int = 42,
+        attacker: str = "scripted",
     ) -> None:
         super().__init__()
+
+        if attacker not in ("scripted", "varying"):
+            raise ValueError(f"Unknown attacker: {attacker}")
+        self.attacker = attacker
 
         self.max_steps: int = max_steps
         self.use_scripted_red = use_scripted_red
@@ -272,8 +277,11 @@ class NetworkDefenceEnv(gym.Env):
 
         # Red starts with host 0 (Internet) compromised
         self._hosts[INTERNET].compromise_state = CompromiseState.EXPLOITED
-        self._red = ScriptedRed()
-        self._red.reset()
+        # np_random is Gymnasium's generator: seeded resets repeat, others vary.
+        if self.attacker == "varying":
+            self._red = VaryingRed(self.np_random)
+        else:
+            self._red = ScriptedRed()
         self._simulated_red.reset(initial_host_id=INTERNET)
         self._red_current_host = INTERNET
         self._previous_red_position = INTERNET
@@ -319,6 +327,9 @@ class NetworkDefenceEnv(gym.Env):
 
         # ---- 1. Blue action ---- #
         self._apply_blue_action(action)
+        for host_id in self._blue.pop_completed_restorations():
+            self._hosts[host_id].compromise_state = CompromiseState.CLEAN
+            self._hosts[host_id].availability_status = AvailabilityStatus.ONLINE
 
         # ---- 2. Red action ---- #
         if self.use_scripted_red:
@@ -462,6 +473,7 @@ class NetworkDefenceEnv(gym.Env):
         """
         if action == 0:
             # NOOP
+            self._blue.wait()
             self._reward_calculator.set_action("NOOP", None, {"false_positive": False})
             return None
 
@@ -537,6 +549,7 @@ class NetworkDefenceEnv(gym.Env):
             return result
 
         except ValueError as e:
+            self._blue.wait()
             # Preconditions not met - action fails, still incurs cost
             self._reward_calculator.set_action(
                 action_type.name,

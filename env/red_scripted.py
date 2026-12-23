@@ -20,6 +20,10 @@ import numpy as np
 # Fixed attack path: Red always walks this route toward the DB.
 ATTACK_PATH: list[int] = [0, 1, 2, 3, 4]
 
+# Routes VaryingRed chooses from: through the firewall and workstation, through
+# the firewall straight to the server, or by phishing the workstation.
+ATTACK_ROUTES: list[list[int]] = [[0, 1, 2, 3, 4], [0, 1, 3, 4], [0, 2, 3, 4]]
+
 
 @dataclass
 class ScriptedRed:
@@ -68,8 +72,7 @@ class ScriptedRed:
         self._step_count += 1
         self.last_move_blocked = False
 
-        # Only advance every `advance_every` steps
-        if self._step_count % self.advance_every != 0:
+        if not self._ready_to_advance():
             return self.current_host
 
         # Already at the end of the path — nothing to do.
@@ -92,6 +95,10 @@ class ScriptedRed:
         self.position_idx = next_idx
         return self.current_host
 
+    def _ready_to_advance(self) -> bool:
+        """True on the steps when Red tries to move: every ``advance_every`` steps."""
+        return self._step_count % self.advance_every == 0
+
     def reset(self) -> None:
         """Reset Red to the start of the attack path."""
         self.position_idx = 0
@@ -102,3 +109,25 @@ class ScriptedRed:
     def has_reached_goal(self) -> bool:
         """True when Red occupies the last host on the attack path (DB)."""
         return self.position_idx == len(self.attack_path) - 1
+
+
+class VaryingRed(ScriptedRed):
+    """An attacker that picks a random route and waits 2 or 3 steps per move.
+
+    No fixed opening move is a cheap answer to every route, so a defender has to
+    find out where Red is.
+    """
+
+    def __init__(self, rng: np.random.Generator) -> None:
+        super().__init__(attack_path=list(ATTACK_ROUTES[rng.integers(len(ATTACK_ROUTES))]))
+        self._rng = rng
+        self._next_advance = self._draw_wait()
+
+    def _draw_wait(self) -> int:
+        return int(self._rng.integers(2, 4))
+
+    def _ready_to_advance(self) -> bool:
+        if self._step_count < self._next_advance:
+            return False
+        self._next_advance = self._step_count + self._draw_wait()
+        return True

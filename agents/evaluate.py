@@ -152,28 +152,12 @@ def print_comparison_table(results: dict[str, dict[str, float]]) -> None:
         ("network_availability", "Network Availability"),
     ]
 
-    # Header
-    print(f"{'Metric':<30} {'PPO Agent':<15} {'Rule-Based SOAR':<18} {'Random':<12} {'Do-Nothing':<12} {'Isolate Server':<15} {'Isolate Workstn':<16}")
-    print("-" * 123)
+    print(f"{'Metric':<24}" + "".join(f"{name:>20}" for name in results))
+    print("-" * (24 + 20 * len(results)))
 
     for key, label in metrics:
-        ppo_val = results.get("PPO Agent", {}).get(key, "N/A")
-        soar_val = results.get("RuleBasedSOAR", {}).get(key, "N/A")
-        rand_val = results.get("Random", {}).get(key, "N/A")
-        none_val = results.get("DoNothing", {}).get(key, "N/A")
-        iso_val = results.get("IsolateServer", {}).get(key, "N/A")
-        ws_val = results.get("IsolateWorkstation", {}).get(key, "N/A")
-
-        def fmt(v):
-            if isinstance(v, float):
-                if v == float("inf"):
-                    return "inf"
-                if key in ["crown_jewel_survival", "network_availability"]:
-                    return f"{v:.3f}"
-                return f"{v:.2f}"
-            return str(v)
-
-        print(f"{label:<30} {fmt(ppo_val):<15} {fmt(soar_val):<18} {fmt(rand_val):<12} {fmt(none_val):<12} {fmt(iso_val):<15} {fmt(ws_val):<16}")
+        decimals = 3 if key in ("crown_jewel_survival", "network_availability") else 2
+        print(f"{label:<24}" + "".join(f"{m[key]:>20.{decimals}f}" for m in results.values()))
 
 
 def main() -> None:
@@ -187,6 +171,8 @@ def main() -> None:
     parser.add_argument("--topology", type=str, default="original",
                        choices=["original", "5-host", "enterprise", "7-host", "random"],
                        help="Network topology to evaluate on")
+    parser.add_argument("--attacker", choices=["scripted", "varying"], default="scripted",
+                       help="Attacker on the 5-host network: fixed path, or random route and timing")
     parser.add_argument("--random-seed", type=int, default=42, help="Seed for random topology generation")
     args = parser.parse_args()
 
@@ -198,7 +184,7 @@ def main() -> None:
 
     # Create environment - support different topologies
     if args.topology == "original" or args.topology == "5-host":
-        env = make_env(PPOConfig(max_episode_steps=args.max_episode_steps), seed=args.seed)
+        env = make_env(PPOConfig(max_episode_steps=args.max_episode_steps, attacker=args.attacker), seed=args.seed)
         obs_dim = 20
         action_dim = 31
     elif args.topology == "enterprise" or args.topology == "7-host":
@@ -211,7 +197,7 @@ def main() -> None:
         action_dim = env.action_space.n
     else:
         # Default to original
-        env = make_env(PPOConfig(max_episode_steps=args.max_episode_steps), seed=args.seed)
+        env = make_env(PPOConfig(max_episode_steps=args.max_episode_steps, attacker=args.attacker), seed=args.seed)
         obs_dim = 20
         action_dim = 31
 
@@ -229,14 +215,7 @@ def main() -> None:
     baseline_results = run_baseline_evaluation(env, num_episodes=args.episodes, seed=args.seed)
 
     # Combine results
-    all_results = {
-        "PPO Agent": ppo_results,
-        "RuleBasedSOAR": baseline_results["RuleBasedSOAR"],
-        "Random": baseline_results["Random"],
-        "DoNothing": baseline_results["DoNothing"],
-        "IsolateServer": baseline_results["IsolateServer"],
-        "IsolateWorkstation": baseline_results["IsolateWorkstation"],
-    }
+    all_results = {"PPO Agent": ppo_results, **baseline_results}
 
     # Print comparison
     print("\n" + "=" * 90)

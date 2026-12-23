@@ -157,6 +157,7 @@ class SimulatedBlue:
         self.host_observations: dict[int, HostObservation] = {}
         self.action_history: list[dict[str, Any]] = []
         self.ongoing_restorations: dict[int, int] = {}  # host_id -> ticks_remaining
+        self._completed_restorations: list[int] = []
         self.isolated_hosts: set[int] = set()
         self.honeyfile_hosts: set[int] = set()
         self.monitoring_hosts: set[int] = set()
@@ -174,6 +175,7 @@ class SimulatedBlue:
         self.rng = np.random.default_rng(self.seed)
         self.action_history = []
         self.ongoing_restorations = {}
+        self._completed_restorations = []
         self.isolated_hosts = set()
         self.honeyfile_hosts = set()
         self.monitoring_hosts = set()
@@ -472,6 +474,8 @@ class SimulatedBlue:
             # Isolate: Network segmentation, immediate but high impact
             events.append(f"ISOLATE_HOST: Isolating {target_obs.hostname}")
             self.isolated_hosts.add(target_host_id)
+            # Isolating a host interrupts any restore running on it
+            self.ongoing_restorations.pop(target_host_id, None)
             target_obs.observed_availability = AvailabilityStatus.ISOLATED
 
             # Isolation stops lateral movement but doesn't fix compromise
@@ -552,6 +556,18 @@ class SimulatedBlue:
 
         for host_id in completed:
             del self.ongoing_restorations[host_id]
+            self.isolated_hosts.discard(host_id)
+        self._completed_restorations.extend(completed)
+
+    def wait(self) -> None:
+        """Let one tick pass without an action, so restores keep progressing."""
+        self.current_tick += 1
+        self._process_ongoing_restorations()
+
+    def pop_completed_restorations(self) -> list[int]:
+        """Return hosts whose restore finished since the last call."""
+        completed, self._completed_restorations = self._completed_restorations, []
+        return completed
 
     def update_observation(
         self,

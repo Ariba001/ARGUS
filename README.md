@@ -42,7 +42,7 @@ The defender wins by surviving until the time limit. It loses if the crown jewel
 | Networks | MLP, or GATv2 graph encoder (PyTorch Geometric) |
 | Topologies | 5-host original, enterprise, random |
 | Graphs | NetworkX |
-| Attackers | Scripted (original, B-Line, Meander) |
+| Attackers | Scripted (fixed path) and Varying (random route and timing), 5-host network |
 
 ---
 
@@ -52,11 +52,12 @@ The defender wins by surviving until the time limit. It loses if the crown jewel
 
 | Area | Status |
 |------|--------|
-| Environment rules | Fixed and covered by tests (restore, attack path, reset, rewards) |
-| Attacker routing | Shortest path, with alternative routes on networks that have them |
-| Reward scaling | Scaled to a small range; **review before relying on it** |
-| MLP agent | Needs retraining on the fixed environment |
-| GNN and GRU agents | Experimental |
+| Environment rules (5-host) | Fixed and covered by tests (restore, containment, attack path, reset, rewards) |
+| Enterprise and random topologies | **Do not use yet:** Red follows the 5-host path, so on the 7-host network it never reaches the crown jewel |
+| Attacker routing | Fixed path, or one of three routes with random timing (`--attacker varying`) |
+| Reward scaling | Rewards are multiplied by 0.01 for learning only; reported scores are unscaled |
+| MLP agent | Retrained; see [Results](#results) |
+| GNN agent | `--use-gnn` is currently ignored and trains the MLP |
 | Browser game | In progress |
 
 > **Note:** results produced before the environment fixes are **not valid** and should be discarded.
@@ -244,6 +245,8 @@ All reward coefficients live in `configs/reward.yaml` and can be tuned without c
 | **Random** | Picks a legal action at random |
 | **Do-Nothing** | Always `NOOP` |
 | **Rule-Based SOAR** | Hand-written defender rules |
+| **Isolate one host** | Isolates a fixed host on step 1, then waits |
+| **Honeyfile + isolate** | Plants two honeyfiles, then isolates the first host that looks compromised |
 
 **Action masking** prevents the agent from choosing illegal actions.
 
@@ -254,7 +257,7 @@ All reward coefficients live in `configs/reward.yaml` and can be tuned without c
 ## **Testing**
 
 ```bash
-python -m pytest tests/test_fixes.py -v -s
+python -m pytest
 ```
 
 The tests cover:
@@ -280,22 +283,23 @@ A playable browser version lives in `web/`. It is plain HTML, CSS and JavaScript
 
 ## **Results**
 
-5-host network, 15-step episodes. PPO was trained for 50,000 steps on each of seeds 1-5. Every row uses the same 100 evaluation episodes (seeds 10000-10099).
+5-host network, 15-step episodes. PPO was trained for 100,000 steps on each of seeds 1-5, separately for each attacker. Every row uses the same 300 evaluation episodes (seeds 10000-10299).
 
-| Agent | Mean reward | Crown jewel survival | Episodes |
-|-------|-------------|----------------------|----------|
-| PPO (MLP), mean of 5 seeds | 1612 ± 293 (across seeds) | 0.89 | 5 × 100 |
-| PPO (MLP), best / worst seed | 1854 / 1035 | 1.00 / 0.45 | 100 each |
-| PPO (GNN) | TBD | TBD | TBD |
-| Isolate workstation on step 1 | 1766 | 1.00 | 100 |
-| Isolate server on step 1 | 1316 | 1.00 | 100 |
-| Rule-Based SOAR | 1139 | 0.99 | 100 |
-| Do-Nothing | 299 | 0.00 | 100 |
-| Random | -173 | 0.38 | 100 |
+| Agent | Fixed attacker: reward | Survival | Varying attacker: reward | Survival |
+|-------|------------------------|----------|--------------------------|----------|
+| PPO (MLP), mean of 5 seeds | 2095 ± 96 | 0.95 | 1374 ± 160 | 0.93 |
+| PPO (MLP), best / worst seed | 2157 / 1907 | 0.98 / 0.85 | 1515 / 1069 | 1.00 / 0.65 |
+| Honeyfile + isolate (reacts) | 2002 | 0.98 | 2074 | 0.99 |
+| Isolate workstation on step 1 | 1766 | 1.00 | 1101 | 0.65 |
+| Isolate firewall on step 1 | 1466 | 1.00 | 894 | 0.68 |
+| Isolate server on step 1 | 1316 | 1.00 | 1316 | 1.00 |
+| Rule-Based SOAR | 1133 | 0.99 | 1074 | 0.99 |
+| Random | 410 | 0.40 | 286 | 0.34 |
+| Do-Nothing | 299 | 0.00 | 282 | 0.00 |
 
-> **PPO does not yet beat a fixed rule.** Red always follows the same path, so isolating the workstation on step 1 wins every episode. Four of five PPO seeds learned that same opening move.
+> **PPO does not yet react to the varying attacker.** Four of five seeds isolate the still-clean server early whatever route Red takes, plus honeyfiles for detection rewards. That slightly beats the best fixed rule but stays well below the hand-written defender that reacts.
 
-Reproduce with `python run_retrain_ppo.py --steps 50000 --seeds 1 2 3 4 5`.
+Reproduce with `python run_retrain_ppo.py --steps 100000 --seeds 1 2 3 4 5 --eval-episodes 300 --attacker varying` (or `scripted`).
 
 Report the **seed**, **number of training steps** and **evaluation episodes** with every result.
 

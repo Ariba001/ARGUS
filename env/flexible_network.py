@@ -282,6 +282,9 @@ class FlexibleNetworkDefenceEnv(gym.Env):
 
         # ---- 1. Blue action ---- #
         self._apply_blue_action(action)
+        for host_id in self._blue.pop_completed_restorations():
+            self._hosts[host_id].compromise_state = CompromiseState.CLEAN
+            self._hosts[host_id].availability_status = AvailabilityStatus.ONLINE
 
         # ---- 2. Red action ---- #
         if self.use_scripted_red:
@@ -388,6 +391,7 @@ class FlexibleNetworkDefenceEnv(gym.Env):
     def _apply_blue_action(self, action: int) -> BlueActionResult | None:
         """Apply a Blue agent action to the environment state."""
         if action == 0:
+            self._blue.wait()
             self._reward_calculator.set_action("NOOP", None, {"false_positive": False})
             return None
 
@@ -459,6 +463,7 @@ class FlexibleNetworkDefenceEnv(gym.Env):
             return result
 
         except ValueError as e:
+            self._blue.wait()
             self._reward_calculator.set_action(
                 action_type.name,
                 target_host,
