@@ -1,10 +1,10 @@
 """Train defenders against designed attacks, then test on designs kept out of training.
 
-Compares an agent that remembers evidence and learns to name the attack ("decoder")
-with one that only remembers ("memory") and one that does neither ("plain").
+Compares an agent that practises most on the attacks that beat it ("focused") with one
+that practises all equally ("even"), and with one that has no memory ("plain").
 
 Example:
-    python run_attack_study.py --steps 100000 --seeds 1 2 3
+    python run_attack_study.py --steps 150000
 """
 
 import argparse
@@ -31,8 +31,8 @@ from env.attacks import TRICKS
 
 EVAL_SEED = 10_000
 VARIANTS = {
-    "decoder": {"decode_attacks": True, "teacher": "Evidence"},
-    "memory": {"decode_attacks": True, "decode_loss_coef": 0.0, "teacher": "Evidence"},
+    "focused": {"decode_attacks": True, "teacher": "Evidence", "focus_on_losses": True},
+    "even": {"decode_attacks": True, "teacher": "Evidence"},
     "plain": {"teacher": "HoneyfileKill"},
 }
 TEST_ATTACKERS = {"trained designs": "designed", "new designs": "new"}
@@ -91,7 +91,7 @@ def train_and_test(job: tuple[str, int, argparse.Namespace]) -> dict[str, dict[s
     for name, attacker in TEST_ATTACKERS.items():
         env = make_env(replace(config, attacker=attacker))
         scores[name] = evaluate_agent(agent, env, args.eval_episodes, seed=EVAL_SEED)
-        if variant == "decoder":
+        if config.decode_attacks:
             scores[name]["decoder"] = decoder_accuracy(agent, env, args.eval_episodes)
     return scores
 
@@ -113,7 +113,7 @@ def main() -> None:
             rows.setdefault(f"PPO {variant}", []).append(scores)
     baselines = {
         name: run_baseline_evaluation(
-            make_env(replace(make_config("decoder", 0), attacker=attacker)), args.eval_episodes, EVAL_SEED
+            make_env(replace(make_config("focused", 0), attacker=attacker)), args.eval_episodes, EVAL_SEED
         )
         for name, attacker in TEST_ATTACKERS.items()
     }
@@ -129,7 +129,7 @@ def main() -> None:
             cells.append(f"{test}: {np.mean(rewards):5.0f} ± {np.std(rewards):3.0f}, {survival:.2f}")
         print(f"  {name:<20}" + "   ".join(cells))
     for test in TEST_ATTACKERS:
-        found = [run[test]["decoder"] for run in rows.get("PPO decoder", [])]
+        found = [run[test]["decoder"] for run in rows.get("PPO focused", [])]
         if found:
             print(f"  Decoder on {test}: " + ", ".join(f"{k} {np.mean([f[k] for f in found]):.2f}" for k in found[0]))
     path = Path(args.output_dir) / "summary.json"

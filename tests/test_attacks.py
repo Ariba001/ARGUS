@@ -38,7 +38,9 @@ def test_training_and_new_designs_do_not_overlap() -> None:
     assert not set(training) & set(new)
     # Every single trick is still met in training, only the combinations are new
     assert {t for a in training for t in a.tricks} == set(TRICKS)
-    assert {a.tricks for a in new} == set(NEW_COMBINATIONS)
+    for pair in NEW_COMBINATIONS:
+        assert not any(set(pair) <= set(a.tricks) for a in training)
+        assert any(set(pair) <= set(a.tricks) for a in new)
 
 
 def test_fast_attacks_arrive_sooner() -> None:
@@ -97,6 +99,53 @@ def test_rerouting_attacks_go_around_isolation() -> None:
         assert not lost
 
 
+def test_every_attack_can_be_detected_and_stopped() -> None:
+    for attack in design_attacks([[0, 1, 3, 4]]):
+        assert not (attack.has("decoy_wise") and attack.has("disguised"))
+
+
+def test_backdoor_attacks_return_on_the_next_turn() -> None:
+    def turns_away(tricks: tuple) -> list[int]:
+        away = []
+        for seed in range(30):
+            env = _start(Attack(FRONT, tricks), seed)
+            _wait_for(env, FIREWALL)
+            if _act(env, KILL, FIREWALL)["red_position"] == 0:
+                count = 1
+                while env.step(0)[4]["red_position"] == 0:
+                    count += 1
+                away.append(count)
+        return away
+
+    assert set(turns_away(("backdoor",))) == {1}
+    assert min(turns_away(())) == 2
+
+
+def test_disguise_fools_monitoring_but_not_decoys() -> None:
+    def seen(tricks: tuple, kind: int) -> int:
+        count = 0
+        for seed in range(60):
+            env = _start(Attack(FRONT, tricks), seed)
+            _act(env, kind, FIREWALL)
+            _wait_for(env, FIREWALL)
+            count += int(env._blue.host_observations[FIREWALL].alert_level > 0)
+        return count
+
+    assert seen(("disguised",), MONITOR) < seen((), MONITOR) - 10
+    assert seen(("disguised",), DECOY) > 45
+
+
+def test_breakout_attacks_reconnect_an_isolated_host() -> None:
+    env = _start(Attack(FRONT, ("breakout",)))
+    _act(env, ISOLATE, SERVER)
+    turns = 1
+    while env.step(0)[4]["isolated"][SERVER]:
+        turns += 1
+        assert turns < 15
+    assert turns >= 5  # Red reaches the firewall, then is held for two attempts
+    assert env.get_action_mask()[1 + ISOLATE * 5 + SERVER]  # It can be isolated again
+
+
 def test_other_attacks_stay_blocked() -> None:
     env = _start(Attack(FRONT))
     _act(env, ISOLATE, FIREWALL)
@@ -111,8 +160,8 @@ def test_evidence_counts_what_the_defender_saw() -> None:
     evidence.update(np.array([found, decoy]), (KILL, 0), np.array([found, [1, 0, 2, 1]]))
     evidence.update(np.array([found, clean]), (KILL, 0), np.array([clean, clean]))
     # A kill on a host that looked clean proves nothing, so only one miss counts
-    np.testing.assert_allclose(evidence.features()[0], [0.25, 0.25, 0.2, 0, 0, 0])
-    np.testing.assert_allclose(evidence.features()[1], [0, 0.25, 0.1, 1, 1, 0])
+    np.testing.assert_allclose(evidence.features()[0], [0.25, 0.25, 0.2, 0, 0, 0, 0])
+    np.testing.assert_allclose(evidence.features()[1], [0, 0.25, 0.1, 1, 1, 0, 0])
 
 
 def test_the_defender_is_never_shown_the_attack() -> None:

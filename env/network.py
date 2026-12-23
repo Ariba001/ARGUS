@@ -15,7 +15,7 @@ import networkx as nx
 import numpy as np
 from gymnasium import spaces
 
-from env.attacks import Attack, new_attacks, training_attacks
+from env.attacks import DISGUISE, Attack, new_attacks, training_attacks
 from env.blue_actions import CLEANING_ACTIONS, BlueActionResult, BlueActionType, SimulatedBlue
 from env.models.host import AvailabilityStatus, CompromiseState, Host, OSType
 from env.red_actions import SimulatedRed
@@ -170,6 +170,7 @@ class NetworkDefenceEnv(gym.Env):
             self.attack_routes = find_attack_routes(nx.DiGraph(ADJACENCY), INTERNET, DB)
             choose = training_attacks if attacker == "designed" else new_attacks
             self.attacks = choose(self.attack_routes)
+        self.attack_odds: np.ndarray | None = None  # Chance of each attack; None = equal
 
         self.max_steps: int = max_steps
         self.use_scripted_red = use_scripted_red
@@ -301,7 +302,7 @@ class NetworkDefenceEnv(gym.Env):
         elif self.attacks:
             attack = (options or {}).get("attack")
             if attack is None:
-                attack = self.attacks[self.np_random.integers(len(self.attacks))]
+                attack = self.attacks[self.np_random.choice(len(self.attacks), p=self.attack_odds)]
             self._red = DesignedRed(self.np_random, attack, self.attack_routes)
         else:
             self._red = ScriptedRed()
@@ -313,6 +314,7 @@ class NetworkDefenceEnv(gym.Env):
         attack = self.current_attack
         self._blue.kill_works = attack is None or not attack.has("rooted")
         self._blue.decoys_work = attack is None or not attack.has("decoy_wise")
+        self._blue.detection_scale = DISGUISE if attack and attack.has("disguised") else 1.0
         self._init_blue_observations()
         # Update observations from ground truth to fix initial observation bug
         # Host 0 (Internet) is EXPLOITED in ground truth, Blue should observe this
@@ -371,6 +373,10 @@ class NetworkDefenceEnv(gym.Env):
             # Find newly compromised hosts and update actual host objects
             compromised_after = {i for i, v in enumerate(compromised_arr) if v == 1}
             newly_compromised = compromised_after - compromised_before
+            reconnected = getattr(self._red, "reconnected", None)
+            if reconnected is not None:
+                self._hosts[reconnected].availability_status = AvailabilityStatus.ONLINE
+                self._blue.lose_isolation(reconnected)
             for host_id in newly_compromised:
                 if self._hosts[host_id].compromise_state == CompromiseState.CLEAN:
                     self._hosts[host_id].compromise_state = CompromiseState.EXPLOITED

@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 import networkx as nx
 import numpy as np
 
-from env.attacks import Attack
+from env.attacks import HOLDS, Attack
 
 # Fixed attack path: Red always walks this route toward the DB.
 ATTACK_PATH: list[int] = [0, 1, 2, 3, 4]
@@ -174,15 +174,37 @@ class DesignedRed(VaryingRed):
     def __init__(self, rng: np.random.Generator, attack: Attack, routes: list[list[int]]) -> None:
         self.attack = attack
         self.all_routes = routes
+        self.reconnected: int | None = None  # Host freed from isolation this step
+        self._times_blocked = 0
         super().__init__(rng, [list(attack.route)])
 
     def _draw_wait(self) -> int:
         return int(self._rng.integers(1, 3) if self.attack.has("fast") else self._rng.integers(2, 4))
 
+    def act(self, compromised: np.ndarray, isolated: np.ndarray) -> int:
+        self.reconnected = None
+        return super().act(compromised, isolated)
+
+    def _restart_wait(self) -> None:
+        if self.evicted and self.attack.has("backdoor"):
+            self._next_advance = self._step_count + 1
+        else:
+            super()._restart_wait()
+
     def _on_blocked(self, isolated: np.ndarray) -> None:
+        if self.attack.has("rerouting"):
+            self._reroute(isolated)
+        elif self.attack.has("breakout"):
+            self._times_blocked += 1
+            if self._times_blocked == HOLDS:
+                self._times_blocked = 0
+                trapped = self.position_idx > 0 and isolated[self.current_host]
+                self.reconnected = (
+                    self.current_host if trapped else self.attack_path[self.position_idx + 1]
+                )
+
+    def _reroute(self, isolated: np.ndarray) -> None:
         """Continue from here along an open route, or start again from the entry point."""
-        if not self.attack.has("rerouting"):
-            return
         here = self.current_host
         for start in (here, self.attack_path[0]):
             for route in self.all_routes:

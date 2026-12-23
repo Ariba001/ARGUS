@@ -42,6 +42,8 @@ class PPOConfig:
     # Remember evidence and learn to guess the attack; needs use_gnn and a designed attacker
     decode_attacks: bool = False
     decode_loss_coef: float = 0.2
+    # Practise most on the designed attacks that currently win most
+    focus_on_losses: bool = False
 
     # PPO hyperparameters
     learning_rate: float = 3e-4
@@ -895,7 +897,7 @@ class KillDefender(HoneyfileDefender):
 
 
 class EvidenceDefender(KillDefender):
-    """Kills Red where it appears, but isolates once kills keep missing.
+    """Kills Red where it appears, but isolates once kills miss or Red keeps coming back.
 
     It also monitors, because some attackers never touch a honeyfile. Needs the
     evidence history that ``GraphObservation(history=True)`` adds.
@@ -903,12 +905,13 @@ class EvidenceDefender(KillDefender):
 
     def select_action(self, obs: np.ndarray, action_mask: np.ndarray | None = None) -> int:
         n = self.num_hosts
-        misses = obs[BASE_SIZE :: HISTORY_FEATURES] * 4
+        misses, found = obs[BASE_SIZE :: HISTORY_FEATURES] * 4, obs[BASE_SIZE + 1 :: HISTORY_FEATURES] * 4
         for host in self.watched:
             if obs[4 * host] == 0 or obs[4 * host + 1] == 1:
                 continue
             kill, isolate = 1 + 3 * n + host, 1 + 4 * n + host
-            return isolate if host in self.last_line or misses[host] >= 2 else kill
+            kill_fails = misses[host] >= 2 or found[host] >= 3
+            return isolate if host in self.last_line or kill_fails else kill
         reachable = [h for h in self.watched if obs[4 * h + 1] != 1]
         for host in reachable:
             if host in self.decoys and obs[4 * host + 3] == 0:

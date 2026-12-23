@@ -1,14 +1,41 @@
-// How Wraith builds attacks: a path through the network plus up to two tricks.
+// How Wraith builds attacks: a path through the network plus up to three tricks.
 // Mirrors env/attacks.py. Wraith invents new ones by changing what already works.
 "use strict";
 
-const TRICKS = ["fast", "decoy_wise", "rooted", "rerouting"];
-const MAX_TRICKS = 2;
+const TRICKS = ["fast", "decoy_wise", "rooted", "rerouting", "backdoor", "disguised", "breakout"];
+const MAX_TRICKS = 3;
+// Pairs that make no sense together, or that no defence could detect
+const IMPOSSIBLE = [["decoy_wise", "disguised"], ["rooted", "backdoor"], ["rerouting", "breakout"]];
+// how: what Wraith does. clue: what gives it away. beat: what works against it.
 const TRICK_TEXT = {
-  fast: { word: "Quick", does: "moves every 1-2 turns", beat: "Defend early: there is little time to react." },
-  decoy_wise: { word: "Quiet", does: "ignores decoys", beat: "Decoys never ring. Monitor or scan to find it." },
-  rooted: { word: "Rooted", does: "survives Kill", beat: "Kill never works on it. Isolate or restore the machine." },
-  rerouting: { word: "Shifting", does: "finds a way around isolation", beat: "Isolate a machine that every path needs." },
+  fast: {
+    word: "Quick", does: "moves every 1-2 turns", how: "An automated script breaks in without stopping.",
+    clue: "It arrives sooner than most.", beat: "Set your defences early.",
+  },
+  decoy_wise: {
+    word: "Quiet", does: "ignores decoys", how: "It checks files before opening them, so decoys never ring.",
+    clue: "It's found next to a decoy that never rang.", beat: "Use Monitor or Scan.",
+  },
+  rooted: {
+    word: "Rooted", does: "survives Kill", how: "It hides deep in the system and restarts itself.",
+    clue: "Kill keeps missing.", beat: "Isolate the machine, or Restore it.",
+  },
+  rerouting: {
+    word: "Shifting", does: "finds a way around isolation", how: "When a machine is cut off, it plans another path.",
+    clue: "You isolate one machine and it turns up on another.", beat: "Isolate the Server: every path needs it.",
+  },
+  backdoor: {
+    word: "Backdoor", does: "comes straight back after Kill", how: "It leaves a hidden way in for when it's thrown out.",
+    clue: "You throw it out and it's back at once.", beat: "Stop killing. Isolate the machine it returns to.",
+  },
+  disguised: {
+    word: "Masked", does: "is hard to monitor or scan", how: "It looks like normal staff activity.",
+    clue: "Decoys ring where monitoring saw nothing.", beat: "Use Decoys: it still opens them.",
+  },
+  breakout: {
+    word: "Breakout", does: "breaks isolation after a while", how: "It stole an admin password and reconnects the machine.",
+    clue: "An isolated machine comes back online by itself.", beat: "Isolate it again, or Restore it while it's held.",
+  },
 };
 const REHEARSALS = 4; // Practice shifts against Argus per idea
 const IDEAS = 6; // Ideas Wraith tries out before choosing
@@ -25,10 +52,17 @@ function findRoutes(adjacency, from, to) {
   return routes.sort((a, b) => a.length - b.length || a.join().localeCompare(b.join()));
 }
 
+const isPossible = (tricks) => !IMPOSSIBLE.some(([a, b]) => tricks.includes(a) && tricks.includes(b));
+
 /** Every attack these routes allow. */
 function designAttacks(routes) {
-  const sets = [[], ...TRICKS.map((t) => [t])];
-  TRICKS.forEach((a, i) => TRICKS.slice(i + 1).forEach((b) => sets.push([a, b])));
+  let sets = [[]];
+  let latest = sets;
+  for (let size = 1; size <= MAX_TRICKS; size++) {
+    latest = latest.flatMap((set) => TRICKS.slice(TRICKS.indexOf(set[set.length - 1]) + 1).map((t) => [...set, t]));
+    sets = [...sets, ...latest];
+  }
+  sets = sets.filter(isPossible);
   return routes.flatMap((route) => sets.map((tricks) => ({ route, tricks })));
 }
 

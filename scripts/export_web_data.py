@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from agents.gnn_encoder import GNNActorCritic
 from agents.ppo_agent import PPOAgent, PPOConfig, make_env
-from env.attacks import TRICKS
+from env.attacks import DISGUISE, HOLDS, TRICKS
 from env.blue_actions import BLUE_ACTION_DEFINITIONS, BlueActionType, SimulatedBlue
 from env.network import NUM_HOSTS
 from env.reward import RewardConfig, load_reward_config
@@ -89,6 +89,8 @@ def build_data(network: GNNActorCritic) -> dict[str, Any]:
             "decoy": 0.9,  # Written directly in SimulatedBlue.update_observation
             "kill": definitions[BlueActionType.KILL_MALICIOUS_PROCESS]["success_probability"],
             "falseAlarm": blue.false_positive_rate,
+            "disguised": DISGUISE,
+            "holds": HOLDS,
             "restoreTurns": definitions[BlueActionType.RESTORE_FROM_BACKUP]["recovery_ticks"],
         },
         "reward": reward_numbers(load_reward_config()),

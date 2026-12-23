@@ -127,6 +127,10 @@ class Stage {
     } else if (event.type === "restored") {
       Object.assign(host, { state: 0, infected: false, unseen: false, ticks: 0 });
       await this.say(event.host, "Restored", TEAL);
+    } else if (event.type === "reconnected") {
+      host.state = 0;
+      this.burst(place.x, place.y - 20, TEAL, 100, 26);
+      await this.say(event.host, "Broke out!", RED);
     } else if (event.type === "sidestepped") {
       if (this.reveal) await this.say(event.host, "Ignored the decoy", RED);
     } else if (this.reveal && event.from !== undefined) {

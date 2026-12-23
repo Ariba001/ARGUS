@@ -148,6 +148,17 @@ def test_browser_game_matches_python_turn_by_turn() -> None:
                     assert browser[key] == value, f"{key} differs on turn {turn}"
 
 
+def test_the_game_explains_itself_without_giving_wraith_away() -> None:
+    script = Path(__file__).with_name("web_words.js")
+    result = subprocess.run(["node", str(script)], capture_output=True, text=True, check=True)
+    words = json.loads(result.stdout)
+    assert words["leaks"] == []
+    assert not [line for line in words["said"] if "undefined" in line or "NaN" in line]
+    assert set(words["clueCounts"]) == set(words["tricks"])  # Every trick can give itself away
+    for trick, count in words["clueCounts"].items():
+        assert count["right"] > count["wrong"], f"The clue for {trick} misleads"
+
+
 def test_exported_numbers_are_up_to_date() -> None:
     """Changing a rule in Python without re-exporting must not go unnoticed."""
     exported, current = exported_data(), build_data(exported_network())

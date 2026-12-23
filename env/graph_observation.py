@@ -24,9 +24,10 @@ NUM_ACTION_TYPES = 6
 HOST_FEATURES = 10
 BASE_SIZE = MAX_HOSTS * HOST_FEATURES + MAX_HOSTS**2 + MAX_HOSTS + 1
 # Evidence per host: missed kills, times found, time since found, time since cleaned,
-# decoy bypassed, decoys tripped
-HISTORY_FEATURES = 6
+# decoy bypassed, decoys tripped, isolations broken
+HISTORY_FEATURES = 7
 KILL = 3  # Position among the action kinds
+ONLINE, ISOLATED = 0, 1
 
 
 class Evidence:
@@ -39,6 +40,7 @@ class Evidence:
         self.found = np.zeros(num_hosts)
         self.tripped = np.zeros(num_hosts)
         self.bypassed = np.zeros(num_hosts)
+        self.broken_out = np.zeros(num_hosts)
         self.last_found = np.full(num_hosts, -np.inf)
         self.last_cleaned = np.full(num_hosts, -np.inf)
 
@@ -51,6 +53,8 @@ class Evidence:
         self.last_found[newly_found] = self.turn
         self.bypassed[newly_found & had_decoy & has_decoy] = 1
         self.tripped += had_decoy & ~has_decoy
+        # A restore passes through "restoring", so only Red reconnects a host directly
+        self.broken_out += (before[:, 1] == ISOLATED) & (after[:, 1] == ONLINE)
         if action is not None and action[0] == KILL and before[action[1], 0] != 0:
             if after[action[1], 0] != 0:
                 self.misses[action[1]] += 1
@@ -74,6 +78,7 @@ class Evidence:
                 age(self.last_cleaned),
                 self.bypassed,
                 count(self.tripped),
+                count(self.broken_out),
             ],
             axis=1,
         )

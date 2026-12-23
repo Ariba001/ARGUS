@@ -152,6 +152,10 @@ def train(config: PPOConfig, args: argparse.Namespace) -> PPOAgent:
     episode_step = 0
     episode_count = 0
 
+    if config.focus_on_losses:
+        attacks = env.unwrapped.attacks
+        loss_rate = np.full(len(attacks), 0.5)
+
     start_time = time.time()
     last_log_time = start_time
 
@@ -188,6 +192,12 @@ def train(config: PPOConfig, args: argparse.Namespace) -> PPOAgent:
                 "episode_length": episode_step,
                 "episode_count": episode_count,
             }, "ep_")
+
+            if config.focus_on_losses:
+                played = attacks.index(env.unwrapped.current_attack)
+                loss_rate[played] += 0.1 * (float(terminated) - loss_rate[played])
+                odds = 0.15 + loss_rate  # Never stop practising the easy ones
+                env.unwrapped.attack_odds = odds / odds.sum()
 
             # Reset with a new seed: an unseeded reset replays the same noise.
             # The offset keeps training seeds apart from evaluation seeds.

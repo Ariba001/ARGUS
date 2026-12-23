@@ -33,7 +33,8 @@ class Evidence {
     this.maxSteps = maxSteps;
     this.turn = 0;
     this.hosts = Array.from({ length: hosts }, () => ({
-      misses: 0, found: 0, tripped: 0, bypassed: 0, lastFound: -Infinity, lastCleaned: -Infinity,
+      misses: 0, found: 0, tripped: 0, bypassed: 0, brokenOut: 0,
+      lastFound: -Infinity, lastCleaned: -Infinity,
     }));
   }
 
@@ -41,14 +42,16 @@ class Evidence {
   update(before, action, after) {
     this.turn += 1;
     this.hosts.forEach((memory, host) => {
-      const [wasInfected, , , hadDecoy] = before[host];
-      const [infected, , , hasDecoy] = after[host];
+      const [wasInfected, wasReachable, , hadDecoy] = before[host];
+      const [infected, reachable, , hasDecoy] = after[host];
       if (!wasInfected && infected) {
         memory.found += 1;
         memory.lastFound = this.turn;
         if (hadDecoy && hasDecoy) memory.bypassed = 1;
       }
       if (hadDecoy && !hasDecoy) memory.tripped += 1;
+      // A restore passes through "restoring", so only Wraith reconnects a machine directly
+      if (wasReachable === ISOLATED && reachable === ONLINE) memory.brokenOut += 1;
       if (action && ACTIONS[action.kind] === "KILL" && action.host === host && wasInfected) {
         if (infected) memory.misses += 1;
         else memory.lastCleaned = this.turn;
@@ -60,7 +63,10 @@ class Evidence {
     const count = (value) => Math.min(value, 4) / 4;
     const age = (turn) => Math.min((this.turn - turn) / this.maxSteps, 1);
     const m = this.hosts[host];
-    return [count(m.misses), count(m.found), age(m.lastFound), age(m.lastCleaned), m.bypassed, count(m.tripped)];
+    return [
+      count(m.misses), count(m.found), age(m.lastFound), age(m.lastCleaned), m.bypassed, count(m.tripped),
+      count(m.brokenOut),
+    ];
   }
 }
 
@@ -92,6 +98,10 @@ class Game {
     this.position = 0; // Index into Red's route
     this.nextMove = dice.wait();
     this.contained = false;
+    this.timesBlocked = 0;
+    this.cutOffAt = Array(this.n).fill(Infinity); // Turn each machine was last isolated
+    // A disguise makes monitoring and scans less likely to notice anything
+    this.sharpness = this.has("disguised") ? data.chances.disguised : 1;
 
     // What Blue sees
     this.seenCompromised = this.compromised.slice();
@@ -172,12 +182,12 @@ class Game {
 
     if (name === "MONITOR") {
       const roll = this.dice.roll();
-      if (infected && roll < chances.monitor) this.pendingDetections.push(["monitor", host]);
+      if (infected && roll < chances.monitor * this.sharpness) this.pendingDetections.push(["monitor", host]);
       falseAlarm = !infected && roll < chances.falseAlarm;
       this.monitored[host] = true;
     } else if (name === "SCAN") {
       const roll = this.dice.roll();
-      if (infected && roll < chances.scan) {
+      if (infected && roll < chances.scan * this.sharpness) {
         this.dice.roll(); // Python also rolls a confidence value here
         this.pendingDetections.push(["scan", host]);
         this.seenCompromised[host] = true;
@@ -204,6 +214,7 @@ class Game {
     } else if (name === "ISOLATE") {
       this.restoreTicks[host] = 0;
       this.availability[host] = ISOLATED;
+      this.cutOffAt[host] = this.turn;
       if (infected) turnScore.value += reward.containment;
     } else if (name === "RESTORE") {
       this.restoreTicks[host] = chances.restoreTurns;
@@ -228,7 +239,7 @@ class Game {
     const from = this.redHost;
     if (this.position > 0 && !this.compromised[from]) {
       while (this.position > 0 && !this.compromised[this.redHost]) this.position -= 1;
-      this.nextMove = this.turn + this.dice.wait();
+      this.nextMove = this.turn + (this.has("backdoor") ? 1 : this.dice.wait());
       events.push({ type: "evicted", from, to: this.redHost });
       return;
     }
@@ -241,12 +252,22 @@ class Game {
       this.contained = true;
       events.push({ type: "blocked", from, to });
       if (this.has("rerouting")) this.reroute(events);
+      else if (this.has("breakout")) this.breakOut(trapped ? from : to, events);
       return;
     }
     this.compromised[to] = true;
     this.position += 1;
     events.push({ type: "moved", from, to });
     if (this.has("decoy_wise") && this.decoyArmed[to]) events.push({ type: "sidestepped", host: to });
+  }
+
+  /** Isolation holds for a few attempts, then Wraith reconnects the machine. */
+  breakOut(host, events) {
+    this.timesBlocked += 1;
+    if (this.timesBlocked < this.data.chances.holds) return;
+    this.timesBlocked = 0;
+    this.availability[host] = ONLINE;
+    events.push({ type: "reconnected", host });
   }
 
   /** Continue from here along an open route, or start again from the entry point. */
@@ -272,7 +293,7 @@ class Game {
       const known = this.seenCompromised[host];
       if (this.monitored[host]) {
         if (infected) {
-          if (this.dice.roll() < chances.monitor) {
+          if (this.dice.roll() < chances.monitor * this.sharpness) {
             this.seenCompromised[host] = true;
             this.alert[host] = Math.min(3, this.alert[host] + 1);
             if (!known) events.push({ type: "spotted", host, by: "monitor" });

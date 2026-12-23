@@ -19,61 +19,78 @@
   </header>
 
   <main>
-    <section class="attacks" aria-labelledby="attacks-title">
-      <h2 id="attacks-title">Wraith's attacks</h2>
-      <p id="attacks-hint"></p>
-      <ol id="attacks"></ol>
+    <section class="panel wraith-side" aria-labelledby="wraith-title">
+      <h2 id="wraith-title">Wraith, the attacker</h2>
+      <p class="status" id="wraith-status"></p>
+      <div id="plan" hidden>
+        <h3 id="plan-title"></h3>
+        <ol id="plan-steps"></ol>
+        <ul id="plan-tricks"></ul>
+      </div>
+      <h3>Clues so far</h3>
+      <ul id="clues"></ul>
+      <h3 id="attacks-title">Attacks it may use</h3>
+      <div id="attacks"></div>
     </section>
 
-    <section class="stage" aria-label="Network map">
-      <canvas id="canvas" aria-hidden="true"></canvas>
-      <div id="hosts"></div>
-    </section>
+    <div class="middle">
+      <section class="stage" aria-label="Network map">
+        <canvas id="canvas" aria-hidden="true"></canvas>
+        <div id="hosts"></div>
+      </section>
+      <p id="caption" aria-hidden="true"></p>
 
-    <aside class="side">
-      <section id="thoughts" hidden>
-        <h2>What Argus is thinking</h2>
-        <p id="suspects"></p>
+      <section id="play-dock" aria-label="Your actions" hidden>
+        <div class="advice">
+          <p id="tip"></p>
+          <button type="button" id="ask">Ask Argus</button>
+        </div>
+        <p id="target"></p>
+        <div class="actions" id="actions"></div>
+      </section>
+
+      <section class="watch" id="watch-dock" aria-label="Playback" hidden>
+        <button type="button" id="pause">Pause</button>
+        <button type="button" id="next">Next turn</button>
+        <button type="button" id="speed">Speed 1x</button>
+        <label><input type="checkbox" id="reveal" checked> Show the hidden attacker</label>
+      </section>
+    </div>
+
+    <section class="panel argus-side" aria-labelledby="argus-title">
+      <h2 id="argus-title">Argus, the defender</h2>
+      <p class="status" id="argus-status"></p>
+      <h3>Last move</h3>
+      <p id="last-move"></p>
+      <p class="known" id="last-known"></p>
+      <div id="thoughts" hidden>
+        <h3>Thinking about next</h3>
         <ol id="choices"></ol>
-      </section>
-      <section class="log-box">
-        <h2>Shift log</h2>
-        <ol id="log" aria-live="polite"></ol>
-      </section>
-    </aside>
-
-    <section class="dock" id="play-dock" aria-label="Your actions" hidden>
-      <p id="target"></p>
-      <div class="actions" id="actions"></div>
-    </section>
-
-    <section class="dock watch" id="watch-dock" aria-label="Playback" hidden>
-      <button type="button" id="pause">Pause</button>
-      <button type="button" id="next">Next turn</button>
-      <button type="button" id="speed">Speed 1x</button>
-      <label><input type="checkbox" id="reveal" checked> Show the hidden attacker</label>
+      </div>
+      <h3>What happened</h3>
+      <ol id="log" aria-live="polite"></ol>
     </section>
   </main>
 
   <dialog id="start">
     <h2>Something is on the network</h2>
-    <p>Wraith wants the database. Hold it off for 15 turns while keeping your machines online.</p>
+    <p>Wraith wants the database. Hold it off for 15 turns. Every machine you keep online earns points.</p>
     <ol class="how">
       <li><b>Find it.</b> Wraith is invisible until a decoy, scan or monitor picks it up.</li>
-      <li><b>Work out the attack.</b> Some ignore decoys, some survive Kill, some go around isolation.</li>
-      <li><b>Answer it.</b> Kill throws it back a machine. Isolate cuts a machine off, but it stops earning points.</li>
+      <li><b>Read the clues.</b> Each attack has tricks. The left side collects what gives them away.</li>
+      <li><b>Answer it.</b> Kill throws it back a machine. Isolate cuts a machine off, but it stops earning.</li>
     </ol>
     <div class="dialog-buttons">
       <button type="button" id="start-play" class="primary">Defend it yourself</button>
       <button type="button" id="start-watch">Watch the AI</button>
       <button type="button" id="start-design">Design an attack</button>
     </div>
-    <p class="small">A simulation. Nothing here touches a real network.</p>
+    <p class="small">New here? Watch the AI once first. This is a simulation: nothing touches a real network.</p>
   </dialog>
 
-  <dialog id="design">
+  <dialog id="design" class="wide">
     <h2>Design an attack</h2>
-    <p>Pick a path and up to two tricks. Argus isn't told what's coming.</p>
+    <p>Pick a path and up to three tricks. Argus isn't told what's coming.</p>
     <fieldset>
       <legend>Path to the database</legend>
       <div id="design-routes"></div>
@@ -82,7 +99,7 @@
       <legend>Tricks</legend>
       <div id="design-tricks"></div>
     </fieldset>
-    <p class="design-name">Attack name: <b id="design-name"></b></p>
+    <p class="design-name"><b id="design-name"></b> <span id="design-level"></span></p>
     <div class="dialog-buttons">
       <button type="button" id="design-launch" class="primary">Send it at Argus</button>
       <button type="button" id="design-back">Back</button>
@@ -105,6 +122,7 @@
   <script src="rules.js"></script>
   <script src="designer.js"></script>
   <script src="ai.js"></script>
+  <script src="words.js"></script>
   <script src="draw.js"></script>
   <script src="main.js"></script>
 </body>

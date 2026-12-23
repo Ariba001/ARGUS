@@ -160,6 +160,7 @@ class SimulatedBlue:
         # Set by the environment when the attack defeats one of these defences
         self.kill_works = True
         self.decoys_work = True
+        self.detection_scale = 1.0  # Below 1 when the attacker is disguised
 
         self.host_observations: dict[int, HostObservation] = {}
         self.action_history: list[dict[str, Any]] = []
@@ -363,7 +364,7 @@ class SimulatedBlue:
         )
 
         # Base detection probability
-        detection_prob = definition.get("detection_probability", 0.0)
+        detection_prob = definition.get("detection_probability", 0.0) * self.detection_scale
 
         if action_type == BlueActionType.MONITOR:
             # Monitor: Passive observation, no state change
@@ -395,7 +396,7 @@ class SimulatedBlue:
             events.append(f"DEEP_HOST_SCAN: Initiated on {target_obs.hostname}")
 
             if true_state != CompromiseState.CLEAN:
-                detection_occurred = self.rng.random() < self.scan_detection_prob
+                detection_occurred = self.rng.random() < self.scan_detection_prob * self.detection_scale
                 if detection_occurred:
                     events.append(
                         f"DEEP_HOST_SCAN: Compromise confirmed on {target_obs.hostname}"
@@ -571,6 +572,11 @@ class SimulatedBlue:
         self.current_tick += 1
         self._process_ongoing_restorations()
 
+    def lose_isolation(self, host_id: int) -> None:
+        """Red reconnected an isolated host; the defender sees it back online."""
+        self.isolated_hosts.discard(host_id)
+        self.host_observations[host_id].observed_availability = AvailabilityStatus.ONLINE
+
     def pop_completed_restorations(self) -> list[int]:
         """Return hosts whose restore finished since the last call."""
         completed, self._completed_restorations = self._completed_restorations, []
@@ -609,7 +615,7 @@ class SimulatedBlue:
             if host_id in self.monitoring_hosts:
                 # Monitoring detects compromise with some probability
                 if true_compromise_state != CompromiseState.CLEAN:
-                    if self.rng.random() < 0.6:
+                    if self.rng.random() < 0.6 * self.detection_scale:
                         obs.observed_compromise_state = true_compromise_state
                         obs.scan_confidence = 0.8
                         obs.alert_level = min(3, obs.alert_level + 1)

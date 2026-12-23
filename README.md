@@ -42,7 +42,7 @@ The defender wins by surviving until the time limit. It loses if the crown jewel
 | Networks | MLP, or a message-passing graph network (plain PyTorch) that plays any map of up to 10 hosts |
 | Topologies | 5-host original, enterprise, random |
 | Graphs | NetworkX |
-| Attackers | Scripted (fixed path) and Varying (random route and timing) on every topology; Designed (44 attacks built from routes and tricks) on the 5-host network |
+| Attackers | Scripted (fixed path) and Varying (random route and timing) on every topology; Designed (184 attacks built from routes and tricks) on the 5-host network |
 
 ---
 
@@ -82,7 +82,7 @@ ARGUS/
 │   ├── blue_actions.py       # Defender actions and observations
 │   ├── red_actions.py        # Simulated attacker actions
 │   ├── red_scripted.py       # Scripted attackers
-│   ├── attacks.py            # Attack designs: a route plus up to two tricks
+│   ├── attacks.py            # Attack designs: a route plus up to three tricks
 │   ├── graph_observation.py  # Common observation for any network, and evidence memory
 │   ├── reward.py             # Multi-objective reward calculator
 │   ├── graph.py              # NetworkX topology builder
@@ -288,8 +288,10 @@ A playable browser version lives in `web/`. It is plain HTML, CSS and JavaScript
 Open `web/index.html` in a browser; nothing needs installing.
 
 - **Defend it yourself:** the attacker, Wraith, stays hidden until your decoys, scans or monitors find it. Afterwards you see which attack it was, the AI's score on the same shift, and a replay with Wraith revealed.
-- **Watch the AI:** the attack list shows live which attack Argus suspects. It is never told.
-- **Design an attack:** pick a path and up to two tricks, and send it at Argus.
+- **Watch the AI:** the left side shows Wraith's plan step by step and which attack Argus suspects; the right side shows Argus's last move, what it knew at the time and what it is considering. It is never told the attack.
+- **Design an attack:** pick a path and up to three tricks, and send it at Argus.
+
+Every event gets a one-sentence explanation. Clues and tips use only what the defender could see; `tests/web_words.js` checks that they never reveal Wraith and that each clue is right more often than wrong.
 
 Wraith also invents attacks. It changes the route or one trick of whatever has worked before, rehearses up to six ideas against Argus, and uses the strongest. New attacks join the list, which the browser remembers.
 
@@ -298,6 +300,7 @@ Wraith also invents attacks. It changes the route or one trick of whatever has w
 | `rules.js` | The game rules, mirroring `env/network.py` |
 | `designer.js` | Finds paths, builds attacks and invents new ones |
 | `ai.js` | Runs the trained GNN: moves, and suspicions about the attack |
+| `words.js` | Everything the game says: steps, clues, tips and explanations |
 | `draw.js` | Characters and animation; decides nothing |
 | `main.js` | Buttons, turns, log and sound |
 | `data.js` | Generated: network, reward numbers and AI weights |
@@ -305,7 +308,7 @@ Wraith also invents attacks. It changes the route or one trick of whatever has w
 After changing a rule, a reward or the AI, regenerate the data and run the tests:
 
 ```bash
-python scripts/export_web_data.py --checkpoint logs/attack_study/decoder_seed_3/checkpoints/ppo_final.pt
+python scripts/export_web_data.py --checkpoint logs/attack_study2/focused_seed_1/checkpoints/ppo_final.pt
 python -m pytest tests/test_web_game.py
 ```
 
@@ -342,24 +345,38 @@ python run_retrain_ppo.py --steps 60000 --seeds 1 2 3 4 5 --eval-episodes 300 \
 
 ### Designed attacks (5-host network)
 
-An attack is one of the network's four routes plus up to two tricks: **fast** (moves every 1-2 turns), **decoy-wise** (ignores honeyfiles), **rooted** (survives Kill) and **rerouting** (goes around isolation). That makes 44 designs. Agents train on 36; the 8 that combine fast + rooted or decoy-wise + rerouting are kept out of training. 150,000 steps, 3 seeds, 400 evaluation episodes per column.
+An attack is one of the network's four routes plus up to three tricks:
+
+| Trick | What it does | What works against it |
+|-------|--------------|-----------------------|
+| fast | moves every 1-2 turns | early defences |
+| decoy-wise | ignores honeyfiles | Monitor, Scan |
+| rooted | survives Kill | Isolate, Restore |
+| rerouting | goes around isolation | isolating the server |
+| backdoor | returns the turn after it is thrown out | Isolate |
+| disguised | monitoring and scans notice it 60% less often | honeyfiles |
+| breakout | reconnects an isolated host after two blocked attempts | isolating again, Restore |
+
+Three pairs are not allowed because they make no sense or could not be detected (`IMPOSSIBLE` in `env/attacks.py`), which leaves 184 designs. Agents train on 148; the 36 containing fast + rooted or decoy-wise + rerouting are kept out of training. 150,000 steps, 3 seeds, 400 evaluation episodes per column.
 
 | Defender | Trained designs: reward | Survival | New designs: reward | Survival |
 |----------|-------------------------|----------|---------------------|----------|
-| **PPO with memory** | **1828 ± 19** | 0.91 | **1766 ± 28** | 0.90 |
-| PPO with memory and decoder (in the game) | 1773 ± 19 | 0.89 | 1754 ± 56 | 0.88 |
-| Hand-written evidence rules (their teacher) | 1438 | 0.78 | 718 | 0.45 |
-| Isolate server on step 1 | 1316 | 1.00 | 1316 | 1.00 |
-| PPO without memory | 1251 ± 299 | 0.74 | 843 ± 493 | 0.57 |
-| Honeyfile + isolate | 975 | 0.36 | 1137 | 0.47 |
-| Rule-Based SOAR | 916 | 0.64 | 544 | 0.51 |
-| Honeyfile + kill | 897 | 0.27 | 142 | 0.00 |
+| PPO, equal practice | 1881 ± 54 | 0.90 | 1329 ± 48 | 0.70 |
+| **PPO, practising most on attacks that beat it (in the game)** | 1848 ± 10 | **0.93** | **1451 ± 55** | 0.82 |
+| Hand-written evidence rules (their teacher) | 1613 | 0.81 | 603 | 0.52 |
+| PPO without memory | 1420 ± 123 | 0.69 | 671 ± 366 | 0.40 |
+| Honeyfile + isolate | 1249 | 0.49 | 713 | 0.28 |
+| Honeyfile + kill | 1191 | 0.38 | 98 | 0.00 |
+| Rule-Based SOAR | 1144 | 0.72 | 419 | 0.38 |
+| Isolate server on step 1 | 1010 | 0.68 | 1217 | **0.92** |
 
-> **What this shows.** Memory (missed kills, bypassed decoys, when Red was last seen) is what lets the agent handle unfamiliar attacks. Training it to name the attack as well does not improve its play; it is there so people can see what it suspects.
+> **What this shows.** Practising more on lost attacks (`focus_on_losses`) makes the agent safer on unfamiliar ones, for about the same reward on familiar ones. Memory still matters most.
 >
-> **Limits.** The guesses are uneven. At the end of an episode the decoder recognises decoy-wise attacks well (0.88 trained, 0.97 new) and the route 0.46 of the time (chance is 0.25), but it recognises rooted attacks no better than always answering "no", and is wrong more often than not about fast, rooted and rerouting on new designs. The agent in the game is weakest against fast + decoy-wise attacks, stopping about two in three. Isolating the server at once always survives, for a lower score.
+> **The agent in the game** is seed 1, chosen on separate episodes of trained designs. On its own it scores 1834 with 0.90 survival on trained designs, and 1383 with 0.77 on new ones. Over all 184 designs it stops 100% of level 1 attacks (no tricks), 97% of level 2, 92% of level 3 and 81% of level 4.
+>
+> **Limits.** On new designs, isolating the server at once is still safer (0.92 against 0.82 on average), though it scores less. The agent's guesses about the attack are uneven: on new designs it is right about fast, rooted and rerouting only about half the time, no better than a coin flip. An earlier version with four tricks and 44 designs gave higher scores; the numbers are not comparable because the attacks are harder now.
 
-Reproduce with `python run_attack_study.py --steps 150000`.
+Reproduce with `python run_attack_study.py --steps 150000 --output_dir logs/attack_study2`.
 
 ### 7-host enterprise network
 
