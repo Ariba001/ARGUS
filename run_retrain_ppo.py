@@ -1,4 +1,4 @@
-"""Train PPO on the 5-host network with one or more seeds and summarise the results.
+"""Train PPO with one or more seeds and summarise the results.
 
 Example:
     python run_retrain_ppo.py --steps 50000 --seeds 1 2 3 4 5 --attacker varying
@@ -54,12 +54,15 @@ def train_one(seed: int, args: argparse.Namespace) -> dict[str, float]:
             eval_episodes=20,
             log_dir=str(log_dir),
             seed=seed,
-            topology="original",
-            random_seed=seed,
+            topology=args.topology,
+            random_seed=args.topology_seed,
         ),
     )
     return evaluate_agent(
-        agent, make_env(config), num_episodes=args.eval_episodes, seed=FINAL_EVAL_SEED
+        agent,
+        make_env(config, topology=args.topology, topology_seed=args.topology_seed),
+        num_episodes=args.eval_episodes,
+        seed=FINAL_EVAL_SEED,
     )
 
 
@@ -69,6 +72,8 @@ def main() -> None:
     parser.add_argument("--seeds", type=int, nargs="+", default=[42], help="Training seeds")
     parser.add_argument("--eval-episodes", type=int, default=100, help="Final evaluation episodes")
     parser.add_argument("--attacker", choices=["scripted", "varying"], default="scripted")
+    parser.add_argument("--topology", choices=["original", "enterprise", "random"], default="original")
+    parser.add_argument("--topology-seed", type=int, default=42, help="Which random network to use")
     parser.add_argument("--demo-episodes", type=int, default=0,
                         help="Copy the honeyfile defender for this many episodes before PPO")
     parser.add_argument("--observe-progress", action="store_true",
@@ -82,7 +87,11 @@ def main() -> None:
     with ProcessPoolExecutor(workers, mp_context=context) as pool:
         ppo = dict(zip(args.seeds, pool.map(train_one, args.seeds, [args] * len(args.seeds))))
     baselines = run_baseline_evaluation(
-        make_env(PPOConfig(max_episode_steps=15, attacker=args.attacker)),
+        make_env(
+            PPOConfig(max_episode_steps=15, attacker=args.attacker),
+            topology=args.topology,
+            topology_seed=args.topology_seed,
+        ),
         num_episodes=args.eval_episodes,
         seed=FINAL_EVAL_SEED,
     )
@@ -101,6 +110,8 @@ def main() -> None:
     summary = {
         "steps": args.steps,
         "attacker": args.attacker,
+        "topology": args.topology,
+        "topology_seed": args.topology_seed,
         "demo_episodes": args.demo_episodes,
         "observe_progress": args.observe_progress,
         "eval_episodes": args.eval_episodes,

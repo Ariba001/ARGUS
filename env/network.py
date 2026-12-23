@@ -17,7 +17,7 @@ from gymnasium import spaces
 from env.blue_actions import BlueActionResult, BlueActionType, SimulatedBlue
 from env.models.host import AvailabilityStatus, CompromiseState, Host, OSType
 from env.red_actions import SimulatedRed
-from env.red_scripted import ScriptedRed, VaryingRed
+from env.red_scripted import ATTACK_ROUTES, ScriptedRed, VaryingRed
 from env.reward import MultiObjectiveReward, RewardConfig, load_reward_config
 
 # -------------------------------------------------------------------- #
@@ -154,6 +154,8 @@ class NetworkDefenceEnv(gym.Env):
             raise ValueError(f"Unknown attacker: {attacker}")
         self.attacker = attacker
         self.observe_progress = observe_progress
+        self.crown_jewel_host: int = DB
+        self.attack_routes: list[list[int]] = ATTACK_ROUTES
 
         self.max_steps: int = max_steps
         self.use_scripted_red = use_scripted_red
@@ -709,6 +711,10 @@ class NetworkDefenceEnv(gym.Env):
             },
             "reward_breakdown": self._reward_calculator.get_episode_summary(),
         }
+
+    def get_host_name(self, host_id: int) -> str:
+        """Return a host's name, such as "firewall"."""
+        return self._hosts[host_id].hostname
 
     def get_reward_calculator(self) -> MultiObjectiveReward:
         """Get the reward calculator for analysis."""

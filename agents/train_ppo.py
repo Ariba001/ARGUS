@@ -18,10 +18,10 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from agents.imitation import imitate
 from agents.ppo_agent import (
-    HoneyfileDefender,
     PPOAgent,
     PPOConfig,
     evaluate_agent,
+    make_baselines,
     make_env,
     run_baseline_evaluation,
     RuleBasedSOARDefender,
@@ -29,7 +29,6 @@ from agents.ppo_agent import (
     DoNothingDefender,
 )
 from env.network import NetworkDefenceEnv
-from env.flexible_network import FlexibleNetworkDefenceEnv, TopologyConfig
 
 
 # Training episodes use seeds from here up; evaluation uses small seeds.
@@ -105,24 +104,9 @@ def train(config: PPOConfig, args: argparse.Namespace) -> PPOAgent:
     log_file = log_info["log_file"]
     save_config(log_dir, config, args)
 
-    # Create environment - support different topologies
-    if args.topology == "original" or args.topology == "5-host":
-        env = make_env(config, seed=config.seed)
-        obs_dim = env.observation_space.shape[0]
-        action_dim = 31  # NOOP + 6 actions * 5 hosts
-    elif args.topology == "enterprise" or args.topology == "7-host":
-        env = FlexibleNetworkDefenceEnv(topology="enterprise", max_steps=config.max_episode_steps, blue_seed=config.seed, red_seed=config.seed + 1, graph_seed=0)
-        obs_dim = env.observation_space.shape[0]
-        action_dim = env.action_space.n
-    elif args.topology == "random":
-        env = FlexibleNetworkDefenceEnv(topology_config=TopologyConfig(seed=args.random_seed), max_steps=config.max_episode_steps, blue_seed=config.seed, red_seed=config.seed + 1, graph_seed=0)
-        obs_dim = env.observation_space.shape[0]
-        action_dim = env.action_space.n
-    else:
-        # Default to original
-        env = make_env(config, seed=config.seed)
-        obs_dim = env.observation_space.shape[0]
-        action_dim = 31
+    env = make_env(config, topology=args.topology, topology_seed=args.random_seed)
+    obs_dim = env.observation_space.shape[0]
+    action_dim = int(env.action_space.n)
 
     # Create agent
     agent = PPOAgent(
@@ -135,7 +119,7 @@ def train(config: PPOConfig, args: argparse.Namespace) -> PPOAgent:
         agreement = imitate(
             agent,
             env,
-            HoneyfileDefender(),
+            make_baselines(env)["HoneyfileReact"],
             config.demo_episodes,
             seed=DEMO_SEED_OFFSET + TRAIN_SEED_OFFSET * config.seed,
         )
@@ -323,7 +307,7 @@ def parse_args() -> argparse.Namespace:
                        choices=["original", "5-host", "enterprise", "7-host", "random"],
                        help="Network topology to train on")
     parser.add_argument("--attacker", choices=["scripted", "varying"], default="scripted",
-                       help="Attacker on the 5-host network: fixed path, or random route and timing")
+                       help="Fixed path, or random route and timing")
     parser.add_argument("--random-seed", type=int, default=42, help="Seed for random topology generation")
 
     # GNN arguments

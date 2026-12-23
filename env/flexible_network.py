@@ -17,7 +17,7 @@ from env.blue_actions import BlueActionResult, BlueActionType, SimulatedBlue
 from env.graph import build_network, get_host
 from env.models.host import AvailabilityStatus, CompromiseState, Host, OSType
 from env.red_actions import SimulatedRed
-from env.red_scripted import ScriptedRed
+from env.red_scripted import ScriptedRed, VaryingRed, find_attack_routes
 from env.random_topology import GeneratedTopology, generate_random_topology, TopologyConfig
 from env.reward import MultiObjectiveReward, RewardConfig, load_reward_config
 
@@ -70,8 +70,15 @@ class FlexibleNetworkDefenceEnv(gym.Env):
         red_seed: int = 42,
         blue_seed: int = 42,
         graph_seed: int = 0,
+        attacker: str = "scripted",
+        observe_progress: bool = False,
     ) -> None:
         super().__init__()
+
+        if attacker not in ("scripted", "varying"):
+            raise ValueError(f"Unknown attacker: {attacker}")
+        self.attacker = attacker
+        self.observe_progress = observe_progress
 
         self.max_steps: int = max_steps
         self.use_scripted_red = use_scripted_red
@@ -92,6 +99,10 @@ class FlexibleNetworkDefenceEnv(gym.Env):
         self._crown_jewel_host: int = topology.crown_jewel_host
         self._entry_point_host: int = topology.entry_point_host
         self._num_hosts: int = topology.num_hosts
+        self.crown_jewel_host: int = topology.crown_jewel_host
+        self.attack_routes: list[list[int]] = find_attack_routes(
+            topology.graph, topology.entry_point_host, topology.crown_jewel_host
+        )
 
         # Load reward configuration
         if reward_config is not None:
@@ -108,8 +119,8 @@ class FlexibleNetworkDefenceEnv(gym.Env):
         self.observation_space = spaces.Box(
             low=0,
             high=3,
-            shape=(self._num_hosts * 4,),
-            dtype=np.int32,
+            shape=(self._num_hosts * 5 + 1 if observe_progress else self._num_hosts * 4,),
+            dtype=np.float32 if observe_progress else np.int32,
         )
         self.action_space = spaces.Discrete(1 + NUM_BLUE_ACTIONS * self._num_hosts)
 
@@ -124,7 +135,7 @@ class FlexibleNetworkDefenceEnv(gym.Env):
             self._hosts[host_id] = host
 
         # Initialize Red Team
-        self._red: ScriptedRed = ScriptedRed()
+        self._red: ScriptedRed = ScriptedRed(attack_path=self.attack_routes[0])
         self._simulated_red: SimulatedRed = SimulatedRed(seed=red_seed)
 
         # Red starts at entry point
@@ -188,7 +199,18 @@ class FlexibleNetworkDefenceEnv(gym.Env):
         elif name == "enterprise" or name == "7-host":
             # Use the enterprise topology from env.graph
             graph = build_network(seed=0)
-            return generate_random_topology(TopologyConfig(seed=0))
+            subnet_map = {node: data["host"].subnet for node, data in graph.nodes(data=True)}
+            first_host_in = {subnet: node for node, subnet in reversed(subnet_map.items())}
+            return GeneratedTopology(
+                graph=graph,
+                num_hosts=graph.number_of_nodes(),
+                num_subnets=len(first_host_in),
+                crown_jewel_host=first_host_in[SubnetID.CROWN.value],
+                entry_point_host=first_host_in[SubnetID.DMZ.value],
+                adjacency={node: list(graph.successors(node)) for node in graph.nodes()},
+                subnet_map=subnet_map,
+                specs=default_subnet_specs(),
+            )
 
         else:
             raise ValueError(f"Unknown preset topology: {name}")
@@ -251,8 +273,10 @@ class FlexibleNetworkDefenceEnv(gym.Env):
 
         # Red starts with entry point compromised
         self._hosts[self._entry_point_host].compromise_state = CompromiseState.EXPLOITED
-        self._red = ScriptedRed()
-        self._red.reset()
+        if self.attacker == "varying":
+            self._red = VaryingRed(self.np_random, self.attack_routes)
+        else:
+            self._red = ScriptedRed(attack_path=self.attack_routes[0])
         self._simulated_red.reset(initial_host_id=self._entry_point_host)
         self._red_current_host = self._entry_point_host
         self._previous_red_position = self._entry_point_host
@@ -559,6 +583,11 @@ class FlexibleNetworkDefenceEnv(gym.Env):
             obs[4 * i + 1] = avail_val
             obs[4 * i + 2] = alert_val
             obs[4 * i + 3] = honey_val
+
+        if self.observe_progress:
+            monitored = [host in self._blue.monitoring_hosts for host in range(self._num_hosts)]
+            progress = self._step_count / self.max_steps
+            return np.array([*obs, *monitored, progress], dtype=np.float32)
         return obs
 
     def _get_info(self) -> dict[str, Any]:
@@ -593,6 +622,10 @@ class FlexibleNetworkDefenceEnv(gym.Env):
             },
             "reward_breakdown": self._reward_calculator.get_episode_summary(),
         }
+
+    def get_host_name(self, host_id: int) -> str:
+        """Return a host's name, such as "firewall"."""
+        return self._hosts[host_id].hostname
 
     def get_reward_calculator(self) -> MultiObjectiveReward:
         return self._reward_calculator
@@ -669,6 +702,7 @@ class FlexibleNetworkDefenceEnv(gym.Env):
 # Import needed for preset topology
 from env.network import ADJACENCY
 from env.models.host import EdgeAttr
+from env.models.subnet import SubnetID, default_subnet_specs
 
 
 def _make_original_host(host_id: int) -> Host:

@@ -20,7 +20,7 @@ from env.blue_actions import BlueActionResult, BlueActionType, SimulatedBlue
 from env.graph import build_network, get_host
 from env.models.host import AvailabilityStatus, CompromiseState, Host, OSType
 from env.red_actions import SimulatedRed
-from env.red_scripted import ScriptedRed
+from env.red_scripted import ScriptedRed, find_attack_routes
 from env.reward import MultiObjectiveReward, RewardConfig, load_reward_config
 
 # -------------------------------------------------------------------- #
@@ -130,7 +130,11 @@ class EnterpriseNetworkDefenceEnv(gym.Env):
             self._adjacency[node] = list(set(neighbors))
 
         # Initialize Red Team
-        self._red: ScriptedRed = ScriptedRed()
+        self.crown_jewel_host: int = CROWN_JEWEL_HOST
+        self.attack_routes: list[list[int]] = find_attack_routes(
+            self._network_graph, 0, CROWN_JEWEL_HOST
+        )
+        self._red: ScriptedRed = ScriptedRed(attack_path=self.attack_routes[0])
         self._simulated_red: SimulatedRed = SimulatedRed(seed=red_seed)
         self._red_current_host: int = 0  # Start at DMZ entry point (host 0)
 
@@ -205,8 +209,7 @@ class EnterpriseNetworkDefenceEnv(gym.Env):
 
         # Red starts with host 0 (DMZ entry) compromised
         self._hosts[0].compromise_state = CompromiseState.EXPLOITED
-        self._red = ScriptedRed()
-        self._red.reset()
+        self._red = ScriptedRed(attack_path=self.attack_routes[0])
         self._simulated_red.reset(initial_host_id=0)
         self._red_current_host = 0
         self._previous_red_position = 0
@@ -544,6 +547,10 @@ class EnterpriseNetworkDefenceEnv(gym.Env):
             },
             "reward_breakdown": self._reward_calculator.get_episode_summary(),
         }
+
+    def get_host_name(self, host_id: int) -> str:
+        """Return a host's name, such as "firewall"."""
+        return self._hosts[host_id].hostname
 
     def get_reward_calculator(self) -> MultiObjectiveReward:
         return self._reward_calculator

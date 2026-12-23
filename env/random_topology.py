@@ -219,7 +219,10 @@ def _ensure_connectivity(
             hosts_by_subnet.setdefault(host.subnet, []).append(node_id)
 
         # Create path: DMZ -> USER_LAN -> APP_TIER -> CROWN
-        subnet_order = ["DMZ", "USER_LAN", "APP_TIER", "CROWN"]
+        subnet_order = [
+            subnet.value
+            for subnet in (SubnetID.DMZ, SubnetID.USER_LAN, SubnetID.APP_TIER, SubnetID.CROWN)
+        ]
         path = [entry_point]
 
         for subnet in subnet_order[1:]:

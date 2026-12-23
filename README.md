@@ -42,7 +42,7 @@ The defender wins by surviving until the time limit. It loses if the crown jewel
 | Networks | MLP, or GATv2 graph encoder (PyTorch Geometric) |
 | Topologies | 5-host original, enterprise, random |
 | Graphs | NetworkX |
-| Attackers | Scripted (fixed path) and Varying (random route and timing), 5-host network |
+| Attackers | Scripted (fixed path) and Varying (random route and timing), on every topology |
 
 ---
 
@@ -53,7 +53,7 @@ The defender wins by surviving until the time limit. It loses if the crown jewel
 | Area | Status |
 |------|--------|
 | Environment rules (5-host) | Fixed and covered by tests (restore, containment, attack path, reset, rewards) |
-| Enterprise and random topologies | **Do not use yet:** Red follows the 5-host path, so on the 7-host network it never reaches the crown jewel |
+| Enterprise (7-host) and random topologies | Red finds its routes from the network map; tested on the enterprise network and 20 random ones |
 | Attacker routing | Fixed path, or one of three routes with random timing (`--attacker varying`) |
 | Reward scaling | Rewards are multiplied by 0.01 for learning only; reported scores are unscaled |
 | MLP agent | Retrained; see [Results](#results) |
@@ -308,6 +308,25 @@ Reproduce the best row with:
 python run_retrain_ppo.py --steps 100000 --seeds 1 2 3 4 5 --eval-episodes 300 \
     --attacker varying --observe-progress --demo-episodes 500
 ```
+
+### 7-host enterprise network
+
+Varying attacker, same setup: 100,000 steps, seeds 1-5, 300 shared evaluation episodes. The ± for PPO is across seeds; for the other rows it is across episodes.
+
+| Agent | Mean reward | Survival |
+|-------|-------------|----------|
+| **PPO + progress observations** | **2331 ± 7** | 1.00 |
+| PPO + demonstrations + progress observations | 2310 ± 15 | 1.00 |
+| Honeyfile + isolate (the teacher) | 2294 ± 808 | 1.00 |
+| Isolate app-0 on step 1 | 2216 ± 0 | 1.00 |
+| Rule-Based SOAR | 1615 ± 397 | 0.94 |
+| Isolate user-0 on step 1 | 1328 ± 1393 | 0.52 |
+| Do-Nothing | 353 ± 290 | 0.00 |
+| Random | 245 ± 573 | 0.13 |
+
+> Reacting is not always better. Both routes pass through `app-0`, and on the short route Red's first move lands on it. Waiting to react scores about 3060 on the long route but only 1460 on the short one, so isolating `app-0` early is about as good on average and far steadier.
+
+Reproduce with `python run_retrain_ppo.py --topology enterprise --attacker varying --observe-progress --steps 100000 --seeds 1 2 3 4 5 --eval-episodes 300` (add `--demo-episodes 500` for the second row).
 
 Report the **seed**, **number of training steps** and **evaluation episodes** with every result.
 

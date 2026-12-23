@@ -11,7 +11,7 @@ from __future__ import annotations
 import copy
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import numpy as np
 import torch
@@ -20,7 +20,9 @@ import torch.nn.functional as F
 import torch.optim as optim
 from torch.distributions import Categorical
 
+from env.flexible_network import FlexibleNetworkDefenceEnv, TopologyConfig
 from env.network import NetworkDefenceEnv
+from env.red_scripted import ATTACK_ROUTES
 
 # GNN imports
 try:
@@ -656,17 +658,105 @@ class PPOAgent:
         return probs.squeeze(0).cpu().numpy()
 
 
-def make_env(config: PPOConfig | None = None, seed: int | None = None) -> NetworkDefenceEnv:
-    """Create environment with given configuration."""
+def make_env(
+    config: PPOConfig | None = None,
+    seed: int | None = None,
+    topology: str = "original",
+    topology_seed: int = 42,
+) -> NetworkDefenceEnv | FlexibleNetworkDefenceEnv:
+    """Create the environment for a topology.
+
+    Args:
+        config: Episode length, attacker and observation settings
+        seed: Environment seed (defaults to ``config.seed``)
+        topology: "original"/"5-host", "enterprise"/"7-host" or "random"
+        topology_seed: Which random network to build, for ``topology="random"``
+    """
     cfg = config or PPOConfig()
     env_seed = seed if seed is not None else cfg.seed
-    return NetworkDefenceEnv(
-        max_steps=cfg.max_episode_steps,
-        blue_seed=env_seed,
-        red_seed=env_seed + 1 if env_seed is not None else None,
-        attacker=cfg.attacker,
-        observe_progress=cfg.observe_progress,
-    )
+    settings: dict[str, Any] = {
+        "max_steps": cfg.max_episode_steps,
+        "blue_seed": env_seed,
+        "red_seed": env_seed + 1 if env_seed is not None else None,
+        "attacker": cfg.attacker,
+        "observe_progress": cfg.observe_progress,
+    }
+    if topology in ("original", "5-host"):
+        return NetworkDefenceEnv(**settings)
+    if topology in ("enterprise", "7-host"):
+        return FlexibleNetworkDefenceEnv(topology="enterprise", **settings)
+    if topology == "random":
+        return FlexibleNetworkDefenceEnv(topology_config=TopologyConfig(seed=topology_seed), **settings)
+    raise ValueError(f"Unknown topology: {topology}")
+
+
+def score_policy(
+    choose_action: Callable[[np.ndarray, np.ndarray, dict], int],
+    env: NetworkDefenceEnv,
+    num_episodes: int,
+    seed: int | None = None,
+    on_reset: Callable[[], None] | None = None,
+) -> dict[str, float]:
+    """Play episodes and return the metrics shared by agents and baselines.
+
+    Args:
+        choose_action: Picks an action from (observation, legal-action mask, info)
+        env: Environment to play in; a copy is used, so the caller's is untouched
+        num_episodes: Number of episodes, seeded ``seed``, ``seed + 1``, ...
+        seed: First episode seed, or None for random episodes
+        on_reset: Called at the start of each episode
+
+    Returns:
+        - mean_reward, std_reward: Episode reward
+        - crown_jewel_survival: Fraction of episodes where the crown jewel survives
+        - mean_detection_time: Average step of the first alert
+        - mean_containment_time: Average step when a compromised host is isolated
+        - network_availability: Average fraction of hosts online at the end
+    """
+    env = copy.deepcopy(env)
+    rewards, survived, detection_times, containment_times, availability = [], [], [], [], []
+
+    for episode in range(num_episodes):
+        obs, info = env.reset(seed=None if seed is None else seed + episode)
+        num_hosts = len(info["compromised"])
+        if on_reset is not None:
+            on_reset()
+
+        episode_reward = 0.0
+        crown_lost = False
+        first_detection = None
+        first_containment = None
+        step = 0
+        done = False
+        while not done:
+            action = choose_action(obs, legal_action_mask(env), info)
+            obs, reward, terminated, truncated, info = env.step(action)
+            episode_reward += reward
+            step += 1
+            done = terminated or truncated
+
+            crown_lost = crown_lost or info["compromised"][env.crown_jewel_host] == 1
+            if first_detection is None and any(obs[4 * h + 2] > 0 for h in range(num_hosts)):
+                first_detection = step
+            if first_containment is None and np.any(info["isolated"] & info["compromised"]):
+                first_containment = step
+
+        rewards.append(episode_reward)
+        survived.append(0.0 if crown_lost else 1.0)
+        availability.append(np.sum(info["availability"] == 0) / num_hosts)
+        if first_detection is not None:
+            detection_times.append(first_detection)
+        if first_containment is not None:
+            containment_times.append(first_containment)
+
+    return {
+        "mean_reward": float(np.mean(rewards)),
+        "std_reward": float(np.std(rewards)),
+        "crown_jewel_survival": float(np.mean(survived)),
+        "mean_detection_time": float(np.mean(detection_times)) if detection_times else float("inf"),
+        "mean_containment_time": float(np.mean(containment_times)) if containment_times else float("inf"),
+        "network_availability": float(np.mean(availability)),
+    }
 
 
 def evaluate_agent(
@@ -676,90 +766,22 @@ def evaluate_agent(
     deterministic: bool = True,
     seed: int | None = None,
 ) -> dict[str, float]:
-    """Evaluate agent against environment.
+    """Evaluate a trained agent; see :func:`score_policy` for the metrics."""
+    return score_policy(
+        lambda obs, mask, info: agent.select_action(obs, mask, deterministic)[0],
+        env,
+        num_episodes,
+        seed,
+    )
 
-    Returns:
-        Dictionary of evaluation metrics:
-        - mean_reward: Average episode reward
-        - std_reward: Standard deviation of episode rewards
-        - crown_jewel_survival: Fraction of episodes where DB survives
-        - mean_detection_time: Average step when attack first detected
-        - mean_containment_time: Average step when attack contained
-        - network_availability: Average network availability
-    """
-    # Work on a copy so evaluating mid-training leaves the caller's episode intact.
-    env = copy.deepcopy(env)
 
-    episode_rewards = []
-    crown_jewel_survived = []
-    detection_times = []
-    containment_times = []
-    availability_scores = []
-
-    for ep in range(num_episodes):
-        ep_seed = (seed + ep) if seed is not None else None
-        obs, info = env.reset(seed=ep_seed)
-
-        episode_reward = 0.0
-        db_compromised = False
-        first_detection = None
-        first_containment = None
-        step = 0
-
-        while True:
-            action_mask = agent.get_action_mask(env)
-            action, _, _ = agent.select_action(obs, action_mask, deterministic)
-
-            obs, reward, terminated, truncated, info = env.step(action)
-            episode_reward += reward
-            step += 1
-
-            # Track crown jewel (DB = host 4)
-            compromised = info.get("compromised", np.zeros(5))
-            if compromised[4] == 1:
-                db_compromised = True
-
-            # Track detection (any host with alert_level > 0 in observation)
-            if first_detection is None:
-                for i in range(5):
-                    alert_level = obs[4 * i + 2]  # alert_level is 3rd feature
-                    if alert_level > 0:
-                        first_detection = step
-                        break
-
-            # Track containment (isolation of compromised host)
-            if first_containment is None:
-                isolated = info.get("isolated", np.zeros(5))
-                for i in range(5):
-                    if isolated[i] == 1 and compromised[i] == 1:
-                        first_containment = step
-                        break
-
-            if terminated or truncated:
-                break
-
-        episode_rewards.append(episode_reward)
-        crown_jewel_survived.append(1.0 if not db_compromised else 0.0)
-
-        if first_detection is not None:
-            detection_times.append(first_detection)
-
-        if first_containment is not None:
-            containment_times.append(first_containment)
-
-        # Network availability: fraction of hosts ONLINE
-        availability = info.get("availability", np.zeros(5))
-        online_count = np.sum(availability == 0)  # 0 = ONLINE
-        availability_scores.append(online_count / 5.0)
-
-    return {
-        "mean_reward": float(np.mean(episode_rewards)),
-        "std_reward": float(np.std(episode_rewards)),
-        "crown_jewel_survival": float(np.mean(crown_jewel_survived)),
-        "mean_detection_time": float(np.mean(detection_times)) if detection_times else float("inf"),
-        "mean_containment_time": float(np.mean(containment_times)) if containment_times else float("inf"),
-        "network_availability": float(np.mean(availability_scores)),
-    }
+def hosts_by_distance(routes: list[list[int]]) -> dict[int, int]:
+    """Map each host on an attack route to its fewest hops from the crown jewel."""
+    distance: dict[int, int] = {}
+    for route in routes:
+        for hops, host in enumerate(reversed(route)):
+            distance[host] = min(hops, distance.get(host, hops))
+    return distance
 
 
 class RandomDefender:
@@ -786,12 +808,11 @@ class DoNothingDefender:
 class IsolateHostDefender:
     """Isolate one fixed host on step 1, then NOOP.
 
-    Red's path to the DB is a fixed line, so this shows how much of an agent's
-    score needs no learning at all.
+    This shows how much of an agent's score needs no learning at all.
     """
 
-    def __init__(self, host: int) -> None:
-        self.host = host
+    def __init__(self, host: int, num_hosts: int = 5) -> None:
+        self.action = 1 + 4 * num_hosts + host  # ISOLATE_HOST(host)
         self.step_count = 0
 
     def reset(self) -> None:
@@ -799,26 +820,34 @@ class IsolateHostDefender:
 
     def select_action(self, obs: np.ndarray, action_mask: np.ndarray | None = None) -> int:
         self.step_count += 1
-        # ISOLATE_HOST: actions 21-25 (host 0-4)
-        return 21 + self.host if self.step_count == 1 else 0
+        return self.action if self.step_count == 1 else 0
 
 
 class HoneyfileDefender:
     """Hand-written defence that reacts to where Red is.
 
-    Plant honeyfiles on the firewall and workstation, wait, then isolate the first
-    host that looks compromised.
+    Plant honeyfiles on the hosts Red can reach first, wait, then isolate the first
+    host that looks compromised, preferring the one nearest the crown jewel.
     """
 
+    def __init__(self, routes: list[list[int]] = ATTACK_ROUTES, num_hosts: int = 5) -> None:
+        distance = hosts_by_distance(routes)
+        entry, crown = routes[0][0], routes[0][-1]
+        self.watched = sorted(set(distance) - {entry, crown}, key=lambda h: (distance[h], h))
+        first_hops = {route[1] for route in routes}
+        self.decoys = [host for host in self.watched if host in first_hops]
+        self.num_hosts = num_hosts
+
     def select_action(self, obs: np.ndarray, action_mask: np.ndarray | None = None) -> int:
-        if any(obs[4 * host + 1] == 1 for host in (1, 2, 3)):
+        if any(obs[4 * host + 1] == 1 for host in self.watched):
             return 0  # Something is isolated already: hold
-        for host in (3, 1, 2):
-            if obs[4 * host] != 0:
-                return 21 + host  # ISOLATE_HOST
-        for host in (1, 2):
+        for host in self.watched:
+            isolate = 1 + 4 * self.num_hosts + host
+            if obs[4 * host] != 0 and (action_mask is None or action_mask[isolate]):
+                return isolate
+        for host in self.decoys:
             if obs[4 * host + 3] == 0:
-                return 11 + host  # DEPLOY_HONEYFILE
+                return 1 + 2 * self.num_hosts + host  # DEPLOY_HONEYFILE
         return 0
 
 
@@ -834,7 +863,13 @@ class RuleBasedSOARDefender:
     - Restore from backup after isolation
     """
 
-    def __init__(self, seed: int = 42) -> None:
+    def __init__(
+        self, seed: int = 42, routes: list[list[int]] = ATTACK_ROUTES, num_hosts: int = 5
+    ) -> None:
+        # The three hosts nearest the crown jewel, starting with the crown jewel itself
+        distance = hosts_by_distance(routes)
+        self.critical_hosts = sorted(distance, key=lambda h: (distance[h], -h))[:3]
+        self.num_hosts = num_hosts
         self.rng = np.random.default_rng(seed)
         self.host_states: dict[int, dict] = {}
         self.step_count = 0
@@ -850,15 +885,16 @@ class RuleBasedSOARDefender:
         info: dict | None = None,
     ) -> int:
         self.step_count += 1
+        n = self.num_hosts
 
         # Extract observations per host
-        # obs format: [compromise_state, availability, alert_level, honeyfile] * 5 hosts
+        # obs format: [compromise_state, availability, alert_level, honeyfile] per host
         compromised_hosts = []
         alert_hosts = []
         honeyfile_hosts = []
         isolated_hosts = []
 
-        for i in range(5):
+        for i in range(n):
             comp_state = obs[4 * i]
             availability = obs[4 * i + 1]
             alert_level = obs[4 * i + 2]
@@ -873,42 +909,54 @@ class RuleBasedSOARDefender:
             if availability == 1:  # ISOLATED
                 isolated_hosts.append(i)
 
-        # Priority 1: If critical host (DB=4, Server=3) compromised and not isolated -> ISOLATE
-        for host in [4, 3]:  # DB, Server
-            legal = action_mask is None or action_mask[21 + host]
+        # Priority 1: If a critical host is compromised and not isolated -> ISOLATE
+        for host in self.critical_hosts[:2]:
+            isolate = 1 + 4 * n + host
+            legal = action_mask is None or action_mask[isolate]
             if legal and host in compromised_hosts and host not in isolated_hosts:
-                # ISOLATE_HOST: actions 21-25 (host 0-4)
-                return 21 + host
+                return isolate
 
         # Priority 2: If escalated/pivotable compromise on any host -> KILL_PROCESS
         if info:
-            true_compromised = info.get("compromised", np.zeros(5))
+            true_compromised = info["compromised"]
             for host in compromised_hosts:
                 if true_compromised[host] == 1 and host not in isolated_hosts:
-                    # KILL_MALICIOUS_PROCESS: actions 16-20
-                    return 16 + host
+                    return 1 + 3 * n + host  # KILL_MALICIOUS_PROCESS
 
         # Priority 3: Deploy honeyfile on critical hosts if not present
-        for host in [4, 3, 2]:  # DB, Server, Workstation
+        for host in self.critical_hosts:
             if host not in honeyfile_hosts and host not in isolated_hosts:
-                # DEPLOY_HONEYFILE: actions 11-15
-                return 11 + host
+                return 1 + 2 * n + host  # DEPLOY_HONEYFILE
 
         # Priority 4: Deep scan on alerting hosts
         for host in alert_hosts:
             if host not in isolated_hosts:
-                # DEEP_HOST_SCAN: actions 6-10
-                return 6 + host
+                return 1 + n + host  # DEEP_HOST_SCAN
 
         # Priority 5: Monitor all non-isolated hosts (round-robin)
-        non_isolated = [h for h in range(5) if h not in isolated_hosts]
+        non_isolated = [h for h in range(n) if h not in isolated_hosts]
         if non_isolated:
             host = non_isolated[self.step_count % len(non_isolated)]
-            # MONITOR: actions 1-5
-            return 1 + host
+            return 1 + host  # MONITOR
 
         # Default: NOOP
         return 0
+
+
+def make_baselines(env: NetworkDefenceEnv, seed: int = 42) -> dict[str, Any]:
+    """Create every baseline defender, fitted to the environment's hosts and routes."""
+    routes, num_hosts = env.attack_routes, (int(env.action_space.n) - 1) // 6
+    baselines: dict[str, Any] = {
+        "Random": RandomDefender(action_dim=int(env.action_space.n), seed=seed),
+        "DoNothing": DoNothingDefender(),
+        "RuleBasedSOAR": RuleBasedSOARDefender(seed=seed, routes=routes, num_hosts=num_hosts),
+    }
+    distance = hosts_by_distance(routes)
+    for host in sorted(set(distance) - {routes[0][0], env.crown_jewel_host}, reverse=True):
+        name = env.get_host_name(host).capitalize()
+        baselines[f"Isolate{name}"] = IsolateHostDefender(host, num_hosts)
+    baselines["HoneyfileReact"] = HoneyfileDefender(routes, num_hosts)
+    return baselines
 
 
 def run_baseline_evaluation(
@@ -921,96 +969,13 @@ def run_baseline_evaluation(
     Returns:
         Dictionary with baseline names as keys and metrics as values.
     """
-    env = copy.deepcopy(env)
-
-    baselines = {
-        "Random": RandomDefender(seed=seed),
-        "DoNothing": DoNothingDefender(),
-        "RuleBasedSOAR": RuleBasedSOARDefender(seed=seed),
-        "IsolateServer": IsolateHostDefender(host=3),
-        "IsolateWorkstation": IsolateHostDefender(host=2),
-        "IsolateFirewall": IsolateHostDefender(host=1),
-        "HoneyfileReact": HoneyfileDefender(),
-    }
-
     results = {}
-
-    for name, defender in baselines.items():
-        episode_rewards = []
-        crown_jewel_survived = []
-        detection_times = []
-        containment_times = []
-        availability_scores = []
-
-        for ep in range(num_episodes):
-            ep_seed = seed + ep
-            obs, info = env.reset(seed=ep_seed)
-
-            if hasattr(defender, "reset"):
-                defender.reset()
-
-            episode_reward = 0.0
-            db_compromised = False
-            first_detection = None
-            first_containment = None
-            step = 0
-
-            while True:
-                action_mask = legal_action_mask(env)
-
-                if hasattr(defender, "select_action"):
-                    if name == "RuleBasedSOAR":
-                        action = defender.select_action(obs, action_mask, info)
-                    else:
-                        action = defender.select_action(obs, action_mask)
-                else:
-                    action = 0
-
-                obs, reward, terminated, truncated, info = env.step(action)
-                episode_reward += reward
-                step += 1
-
-                compromised = info.get("compromised", np.zeros(5))
-                if compromised[4] == 1:
-                    db_compromised = True
-
-                if first_detection is None:
-                    for i in range(5):
-                        alert_level = obs[4 * i + 2]
-                        if alert_level > 0:
-                            first_detection = step
-                            break
-
-                if first_containment is None:
-                    isolated = info.get("isolated", np.zeros(5))
-                    for i in range(5):
-                        if isolated[i] == 1 and compromised[i] == 1:
-                            first_containment = step
-                            break
-
-                if terminated or truncated:
-                    break
-
-            episode_rewards.append(episode_reward)
-            crown_jewel_survived.append(1.0 if not db_compromised else 0.0)
-
-            if first_detection is not None:
-                detection_times.append(first_detection)
-
-            if first_containment is not None:
-                containment_times.append(first_containment)
-
-            availability = info.get("availability", np.zeros(5))
-            online_count = np.sum(availability == 0)
-            availability_scores.append(online_count / 5.0)
-
-        results[name] = {
-            "mean_reward": float(np.mean(episode_rewards)),
-            "std_reward": float(np.std(episode_rewards)),
-            "crown_jewel_survival": float(np.mean(crown_jewel_survived)),
-            "mean_detection_time": float(np.mean(detection_times)) if detection_times else float("inf"),
-            "mean_containment_time": float(np.mean(containment_times)) if containment_times else float("inf"),
-            "network_availability": float(np.mean(availability_scores)),
-        }
-
+    for name, defender in make_baselines(env, seed).items():
+        if isinstance(defender, RuleBasedSOARDefender):
+            choose_action = defender.select_action  # Also uses info
+        else:
+            choose_action = lambda obs, mask, info, d=defender: d.select_action(obs, mask)  # noqa: E731
+        results[name] = score_policy(
+            choose_action, env, num_episodes, seed, on_reset=getattr(defender, "reset", None)
+        )
     return results

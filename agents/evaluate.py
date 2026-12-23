@@ -22,7 +22,6 @@ from agents.ppo_agent import (
     make_env,
 )
 from env.network import NetworkDefenceEnv
-from env.flexible_network import FlexibleNetworkDefenceEnv, TopologyConfig
 
 
 def num_hosts_in(env: NetworkDefenceEnv) -> int:
@@ -79,9 +78,7 @@ def detailed_evaluation(
             step += 1
 
             compromised = info.get("compromised", np.zeros(env.action_space.n))
-            # Crown jewel is the last host
-            crown_jewel_idx = num_hosts_in(env) - 1
-            if compromised[crown_jewel_idx] == 1:
+            if compromised[env.crown_jewel_host] == 1:
                 db_compromised = True
 
             if first_detection is None:
@@ -177,7 +174,7 @@ def main() -> None:
                        choices=["original", "5-host", "enterprise", "7-host", "random"],
                        help="Network topology to evaluate on")
     parser.add_argument("--attacker", choices=["scripted", "varying"], default="scripted",
-                       help="Attacker on the 5-host network: fixed path, or random route and timing")
+                       help="Fixed path, or random route and timing")
     parser.add_argument("--random-seed", type=int, default=42, help="Seed for random topology generation")
     args = parser.parse_args()
 
@@ -191,24 +188,14 @@ def main() -> None:
     saved_config = torch.load(checkpoint_path, map_location="cpu", weights_only=False)["config"]
     observe_progress = getattr(saved_config, "observe_progress", False)
 
-    # Create environment - support different topologies
-    if args.topology == "original" or args.topology == "5-host":
-        env = make_env(PPOConfig(max_episode_steps=args.max_episode_steps, attacker=args.attacker, observe_progress=observe_progress), seed=args.seed)
-        obs_dim = env.observation_space.shape[0]
-        action_dim = 31
-    elif args.topology == "enterprise" or args.topology == "7-host":
-        env = FlexibleNetworkDefenceEnv(topology="enterprise", max_steps=args.max_episode_steps, blue_seed=args.seed, red_seed=args.seed + 1, graph_seed=0)
-        obs_dim = env.observation_space.shape[0]
-        action_dim = env.action_space.n
-    elif args.topology == "random":
-        env = FlexibleNetworkDefenceEnv(topology_config=TopologyConfig(seed=args.random_seed), max_steps=args.max_episode_steps, blue_seed=args.seed, red_seed=args.seed + 1, graph_seed=0)
-        obs_dim = env.observation_space.shape[0]
-        action_dim = env.action_space.n
-    else:
-        # Default to original
-        env = make_env(PPOConfig(max_episode_steps=args.max_episode_steps, attacker=args.attacker, observe_progress=observe_progress), seed=args.seed)
-        obs_dim = env.observation_space.shape[0]
-        action_dim = 31
+    env_config = PPOConfig(
+        max_episode_steps=args.max_episode_steps,
+        attacker=args.attacker,
+        observe_progress=observe_progress,
+    )
+    env = make_env(env_config, args.seed, args.topology, args.random_seed)
+    obs_dim = env.observation_space.shape[0]
+    action_dim = int(env.action_space.n)
 
     # Load agent with correct dimensions
     print(f"Loading agent from {checkpoint_path}...")

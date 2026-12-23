@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+import networkx as nx
 import numpy as np
 
 # Fixed attack path: Red always walks this route toward the DB.
@@ -23,6 +24,14 @@ ATTACK_PATH: list[int] = [0, 1, 2, 3, 4]
 # Routes VaryingRed chooses from: through the firewall and workstation, through
 # the firewall straight to the server, or by phishing the workstation.
 ATTACK_ROUTES: list[list[int]] = [[0, 1, 2, 3, 4], [0, 1, 3, 4], [0, 2, 3, 4]]
+
+
+def find_attack_routes(graph: nx.DiGraph, entry: int, target: int) -> list[list[int]]:
+    """Return every route from ``entry`` to ``target`` that repeats no host, shortest first."""
+    routes = sorted(nx.all_simple_paths(graph, entry, target), key=lambda r: (len(r), r))
+    if not routes:
+        raise ValueError(f"No attack route from host {entry} to host {target}")
+    return routes
 
 
 @dataclass
@@ -118,8 +127,10 @@ class VaryingRed(ScriptedRed):
     find out where Red is.
     """
 
-    def __init__(self, rng: np.random.Generator) -> None:
-        super().__init__(attack_path=list(ATTACK_ROUTES[rng.integers(len(ATTACK_ROUTES))]))
+    def __init__(
+        self, rng: np.random.Generator, routes: list[list[int]] = ATTACK_ROUTES
+    ) -> None:
+        super().__init__(attack_path=list(routes[rng.integers(len(routes))]))
         self._rng = rng
         self._next_advance = self._draw_wait()
 
