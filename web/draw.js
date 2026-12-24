@@ -16,7 +16,7 @@ function layOut({ adjacency }) {
   const last = adjacency.length - 1;
   const places = [];
   places[0] = { x: 128, y: 300 };
-  places[last] = { x: 880, y: 290 };
+  places[last] = { x: 845, y: 290 }; // Leaves room for Argus on its right
   for (const [column, x] of [[adjacency[0], 365], [adjacency[last], 625]]) {
     // Every second machine sits further right, so links within a column stay visible
     column.forEach((host, i) => { places[host] = { x: x + (i % 2) * 62, y: ROWS[column.length][i] }; });
